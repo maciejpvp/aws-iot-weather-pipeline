@@ -1,0 +1,19 @@
+aws_account_id     = "123456789012"
+alert_email        = "ops@example.invalid"
+monthly_budget_usd = 25
+aws_region         = "eu-central-1"
+
+# Replace both example ARNs with existing, active, unique certificates.
+stations = {
+  warsaw-001 = {
+    city            = "warsaw"
+    certificate_arn = "arn:aws:iot:eu-central-1:123456789012:cert/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+  gdansk-001 = {
+    city            = "gdansk"
+    certificate_arn = "arn:aws:iot:eu-central-1:123456789012:cert/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+}
+
+# Set only after confirming costs, region and the group to grant workspace admin.
+# grafana_admin_group_id = "12345678-1234-1234-1234-123456789012"

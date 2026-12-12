@@ -1,0 +1,53 @@
+# Terraform working data and local inputs
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.tfstate.lock.info
+tfplan
+tfplan.*
+*.tfplan
+*.tfplan.json
+*.tfvars
+*.tfvars.json
+.terraformrc
+terraform.rc
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+crash.log
+crash.*.log
+
+# Local credentials and device keys
+.aws/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.csr
+
+# Go build output
+/bin/
+/weather-sim
+/weather-sim.exe
+*.test
+coverage.out
+
+# Local dashboard exports
+/weather.json
+
+# Local development tools and isolated sessions
+/.local/
+/.codex/
+/.agents/
+.venv/
+__pycache__/
+*.pyc
+*.log
+.idea/
+.vscode/
+.DS_Store

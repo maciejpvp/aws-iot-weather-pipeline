@@ -1,0 +1,17 @@
+apiVersion: 1
+datasources:
+  - name: Weather Athena
+    uid: weather-athena
+    type: grafana-athena-datasource
+    isDefault: true
+    editable: false
+    jsonData:
+      authType: keys
+      endpoint: $AWS_ENDPOINT_URL
+      defaultRegion: eu-central-1
+      catalog: AwsDataCatalog
+      database: weather
+      workgroup: $WEATHER_WORKGROUP
+    secureJsonData:
+      accessKey: $AWS_ACCESS_KEY_ID
+      secretKey: $AWS_SECRET_ACCESS_KEY
