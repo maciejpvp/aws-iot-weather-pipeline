@@ -10,9 +10,11 @@ To preview a single JSON reading with Go 1.24+ and no MQTT connection, run this 
 go run ./cmd/weather-sim
 ```
 
+Use `-simulate` for repeated weather readings from one station with its own AWS certificate. Use `-fleet` for the Polish station inventory with a shared gateway identity. Both modes accept `-interval` in seconds (default 120) and `-once`. Omit the endpoint to preview JSON lines, for example `go run ./cmd/weather-sim -fleet -count 3 -once`.
+
 ## Run Poland locally
 
-On Linux x86_64 install [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started.html), AWS CLI v2, Terraform 1.10–1.x, Python 3.10+, uv, curl, tar and unzip. The two-device integration test also needs Go 1.24+. Run from the repository root.
+On Linux x86_64 install [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started.html), AWS CLI v2, Terraform 1.10–1.x, Python 3.10+, uv, curl, tar unzip and Go 1.24+. Run from the repository root.
 
 ```sh
 ./local-deploy.sh
@@ -24,7 +26,7 @@ Open [Grafana on localhost](http://127.0.0.1:3000/d/weather-stations/poland-c2b7
 STATIONS=500 INTERVAL=90 ./local-deploy.sh   # smaller continuous run
 ./local-deploy.sh --no-sim                 # infrastructure, relay and dashboard only
 # In another terminal, with --no-sim running
-.local/venv/bin/python local/simulate.py --once
+./local-deploy.sh --publish --once
 ```
 
 The simulator uses real Polish locality coordinates and synthetic conditions. A single local MQTT gateway publishes to all station topics over one connection. The emulator's IoT rule writes its projected JSON to a staging prefix and a local relay forwards those bytes to Firehose. AWS uses per-station certificates and the native direct action. [Local details and verification](local/README.md) cover the emulator gaps, separate native probe and integration tests.

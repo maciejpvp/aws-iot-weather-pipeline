@@ -17,9 +17,17 @@ count=${STATIONS:-3000}
 interval=${INTERVAL:-120}
 [[ "$count" =~ ^[1-9][0-9]{0,3}$ && "$count" -le 3000 && "$interval" =~ ^[1-9][0-9]*$ ]] ||
   { echo "Use STATIONS=1..3000 and a positive INTERVAL in seconds" >&2; exit 1; }
+if [[ ${1:-} == --publish ]]; then
+  shift
+  [[ $# == 0 || ( $# == 1 && $1 == --once ) ]] || { echo "Usage: ./local-deploy.sh --publish [--once]" >&2; exit 2; }
+  endpoint=$("$tools/venv/bin/python" -c 'import json,sys; print(json.load(open(sys.argv[1]))["mqtt_endpoint"])' "$home/outputs.json")
+  [[ "$endpoint" =~ ^127\.0\.0\.1:[0-9]+$ ]] || { echo "Expected a loopback MQTT broker" >&2; exit 1; }
+  exec "$home/sim" -fleet -count "$count" -interval "$interval" -endpoint "$endpoint" \
+    -cert "$home/fleet.crt" -key "$home/fleet.key" -ca "$home"/.aws/emulator/*/ca.pem "$@"
+fi
 case "${1:-}" in
   ""|--no-sim|--test|--native) ;;
-  *) echo "Usage: ./local-deploy.sh [--no-sim|--test|--native|--stop]" >&2; exit 2 ;;
+  *) echo "Usage: ./local-deploy.sh [--no-sim|--publish [--once]|--test|--native|--stop]" >&2; exit 2 ;;
 esac
 mkdir -p "$tools"
 if [[ ${1:-} == --test || ${1:-} == --native ]]; then
@@ -58,10 +66,10 @@ fi
 python="$tools/venv/bin/python"
 [[ -x "$python" ]] || uv venv "$tools/venv"
 uv pip install --python "$python" -r local/requirements.txt
+go build -o "$home/sim" ./cmd/weather-sim
 env -i HOME="$home" PATH="$PATH" aws-emulator --port 0 --bind 127.0.0.1 --telemetry off --auth on >"$home/emulator.log" 2>&1 &
 pids+=("$!")
 if [[ ${1:-} == --test || ${1:-} == --native ]]; then
-  go build -o "$home/sim" ./cmd/weather-sim
   "$python" local/check.py "$home" "$1"
   exit
 fi
@@ -72,7 +80,7 @@ pids+=("$!")
 grafana=$!
 pids+=("$grafana")
 if [[ ${1:-} != --no-sim ]]; then
-  "$python" local/simulate.py --count "$count" --interval "$interval" &
+  ./local-deploy.sh --publish &
   pids+=("$!")
 fi
 for i in {1..60}; do

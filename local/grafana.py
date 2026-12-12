@@ -1,6 +1,5 @@
 """Provision Grafana OSS with the official Athena plugin and emulator SQL dialect."""
 import configparser
-import csv
 import json
 import os
 from pathlib import Path
@@ -12,23 +11,24 @@ from run import ROOT, environment
 
 
 def render(home, count):
-    with (ROOT/"local/poland.csv").open() as f:
-        inventory = {r["id"]: r["city"] for r in list(csv.DictReader(f))[:count]}
     board = json.loads(subprocess.check_output(
-        [sys.executable, ROOT/"dashboards/build.py", "--fleet"], input=json.dumps(inventory), text=True))
+        [sys.executable, ROOT/"dashboards/build.py", "--fleet"], input=json.dumps(count), text=True))
     board.pop("__inputs")
     board["refresh"] = "1m"
     board["title"] = "Poland · Simulated weather"
-    for panel in board["panels"]:
-        panel["datasource"]["uid"] = "weather-athena"
-        for target in panel["targets"]:
-            target["datasource"]["uid"] = "weather-athena"
-            # Emulator lacks TRY, GREATEST, TO_ISO8601 and date_format(now()).
-            target["rawSQL"] = (target["rawSQL"]
-                .replace('try(from_iso8601_timestamp("timestamp"))', 'from_iso8601_timestamp("timestamp")')
-                .replace("current_timestamp", "from_unixtime(${__to} / 1000.0)")
-                .replace("greatest(", "max(")
-                .replace("to_iso8601(event_time)", "event_time"))
+    variables = board["templating"]["list"]
+    for model in board["panels"] + variables:
+        model["datasource"]["uid"] = "weather-athena"
+    targets = [target for panel in board["panels"] for target in panel["targets"]]
+    for target in targets:
+        target["datasource"]["uid"] = "weather-athena"
+    for query in targets + [variable["query"] for variable in variables]:
+        # Emulator lacks TRY, GREATEST, TO_ISO8601 and date_format(now()).
+        query["rawSQL"] = (query["rawSQL"]
+            .replace('try(from_iso8601_timestamp("timestamp"))', 'from_iso8601_timestamp("timestamp")')
+            .replace("current_timestamp", "from_unixtime(${__to} / 1000.0)")
+            .replace("greatest(", "max(")
+            .replace("to_iso8601(event_time)", "event_time"))
     folder = home/"boards"
     folder.mkdir(exist_ok=True)
     (folder/"weather.json").write_text(json.dumps(board))

@@ -8,6 +8,7 @@ import time
 
 import boto3
 
+from grafana import render
 from run import deploy, environment
 
 
@@ -62,23 +63,33 @@ def verify(home, native):
         return json.loads(subprocess.check_output(["aws", "--endpoint-url", env["AWS_ENDPOINT_URL"],
                                                    "athena", *args]))
 
-    sql = "SELECT event_id, city, station_id, topic_city, topic_station_id FROM weather.telemetry"
-    qid = athena("start-query-execution", "--query-string", sql,
-                 "--work-group", outputs["athena_workgroup"])["QueryExecutionId"]
-    for _ in range(30):
-        status = athena("get-query-execution", "--query-execution-id", qid)["QueryExecution"]["Status"]
-        if status["State"] == "SUCCEEDED":
-            break
-        if status["State"] != "RUNNING" and status["State"] != "QUEUED":
-            raise RuntimeError(status)
-        time.sleep(.5)
-    else:
-        raise TimeoutError(qid)
-    rows = athena("get-query-results", "--query-execution-id", qid)["ResultSet"]["Rows"]
-    results = [[cell.get("VarCharValue") for cell in row["Data"]] for row in rows[1:]]
+    def query_rows(sql):
+        qid = athena("start-query-execution", "--query-string", sql,
+                     "--work-group", outputs["athena_workgroup"])["QueryExecutionId"]
+        for _ in range(30):
+            status = athena("get-query-execution", "--query-execution-id", qid)["QueryExecution"]["Status"]
+            if status["State"] == "SUCCEEDED":
+                break
+            if status["State"] not in ("RUNNING", "QUEUED"):
+                raise RuntimeError(status)
+            time.sleep(.5)
+        else:
+            raise TimeoutError(qid)
+        rows = athena("get-query-results", "--query-execution-id", qid)["ResultSet"]["Rows"]
+        return [[cell.get("VarCharValue") for cell in row["Data"]] for row in rows[1:]]
+
+    results = query_rows("SELECT event_id, city, station_id, topic_city, topic_station_id FROM weather.telemetry")
     if {r[0]:r[1:] for r in results} != expected:
         raise ValueError(results)
-    print("Verified MQTT event IDs and topic identity in Athena, Parquet and error routing")
+    render(home, len(stations))
+    board = json.loads((home/"boards/weather.json").read_text())
+    end = int(time.time() * 1000)
+    options = {"city": set(stations.values()), "station": set(stations)}
+    for variable in board["templating"]["list"]:
+        sql = variable["query"]["rawSQL"].replace("${__from}", str(end - 3_600_000)).replace("${__to}", str(end))
+        if {value for value, in query_rows(sql)} != options[variable["name"]]:
+            raise ValueError(f"Unexpected Athena filter options for {variable['name']}")
+    print("Verified MQTT event IDs, topic identity, Parquet, error routing and Athena dashboard filters")
 
 
 if __name__ == "__main__":
