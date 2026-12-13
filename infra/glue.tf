@@ -2,6 +2,29 @@ resource "aws_glue_catalog_database" "weather" {
   name = "weather"
 }
 
+locals {
+  # Keep the existing Glue column order when updating the Parquet schema.
+  telemetry_columns = [
+    { name = "event_id", type = "string" },
+    { name = "station_id", type = "string" },
+    { name = "city", type = "string" },
+    { name = "timestamp", type = "string" },
+    { name = "latitude", type = "double" },
+    { name = "longitude", type = "double" },
+    { name = "temperature", type = "double" },
+    { name = "humidity", type = "double" },
+    { name = "pressure", type = "double" },
+    { name = "wind_speed", type = "double" },
+    { name = "topic_city", type = "string" },
+    { name = "topic_station_id", type = "string" },
+    { name = "district", type = "string" },
+    { name = "street", type = "string" },
+    { name = "wind_direction", type = "double" },
+    { name = "rain_mm_h", type = "double" },
+    { name = "country", type = "string" },
+  ]
+}
+
 resource "aws_glue_catalog_table" "telemetry" {
   name          = "telemetry"
   database_name = aws_glue_catalog_database.weather.name
@@ -41,10 +64,10 @@ resource "aws_glue_catalog_table" "telemetry" {
       serialization_library = "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe"
     }
     dynamic "columns" {
-      for_each = ["event_id", "station_id", "city", "timestamp", "latitude", "longitude", "temperature", "humidity", "pressure", "wind_speed", "topic_city", "topic_station_id", "district", "street", "wind_direction", "rain_mm_h", "country"]
+      for_each = local.telemetry_columns
       content {
-        name = columns.value
-        type = contains(["latitude", "longitude", "temperature", "humidity", "pressure", "wind_speed", "wind_direction", "rain_mm_h"], columns.value) ? "double" : "string"
+        name = columns.value.name
+        type = columns.value.type
       }
     }
   }

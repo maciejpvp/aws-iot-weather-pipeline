@@ -10,11 +10,12 @@ variables {
 }
 
 run "cold_path" {
+  command = plan
+
   assert {
     condition     = length(aws_iot_topic_rule.weather.firehose) == 1 && length(aws_iot_topic_rule.weather.s3) == 0 && length(aws_s3_bucket_policy.tls) == 2
     error_message = "AWS must use native delivery and TLS-only buckets."
   }
-  command = plan
   assert {
     condition     = length(aws_iot_topic_rule.weather.lambda) == 1 && length(aws_iot_thing.station) == 0
     error_message = "Project readings to the map without creating implicit devices."
@@ -30,6 +31,13 @@ run "cold_path" {
   assert {
     condition     = aws_athena_workgroup.weather.configuration[0].enforce_workgroup_configuration && aws_athena_workgroup.weather.configuration[0].result_configuration[0].encryption_configuration[0].encryption_option == "SSE_S3"
     error_message = "Athena must enforce encrypted results."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.weather["delivery"].comparison_operator == "LessThanThreshold" &&
+      aws_cloudwatch_metric_alarm.weather["freshness"].comparison_operator == "GreaterThanThreshold"
+    )
+    error_message = "Alert when delivery success falls or delivery latency rises."
   }
 }
 
@@ -71,6 +79,23 @@ run "reject_emulator_account_in_aws_root" {
 
 run "map" {
   command = plan
+  assert {
+    condition = (
+      aws_lambda_function.weather["aggregate"].memory_size == 1024 &&
+      aws_lambda_function.weather["aggregate"].timeout == 55 &&
+      aws_lambda_function.weather["ingest"].memory_size == 256 &&
+      aws_lambda_function.weather["api"].memory_size == 256
+    )
+    error_message = "Only the aggregator needs extra memory and must finish within the refresh interval."
+  }
+  assert {
+    condition = (
+      keys(aws_lambda_function.weather["api"].environment[0].variables) == tolist(["CLIENT_ID", "DOMAIN", "ISSUER", "TABLE"]) &&
+      keys(aws_lambda_function.weather["ingest"].environment[0].variables) == tolist(["TABLE"]) &&
+      keys(aws_lambda_function.weather["aggregate"].environment[0].variables) == tolist(["TABLE"])
+    )
+    error_message = "Only the API should receive Cognito settings alongside the table name."
+  }
   assert {
     condition     = aws_dynamodb_table.weather.billing_mode == "PAY_PER_REQUEST" && aws_dynamodb_table.weather.ttl[0].enabled && aws_cloudwatch_event_rule.refresh.schedule_expression == "rate(1 minute)"
     error_message = "Serve temporary snapshots and refresh once per minute."

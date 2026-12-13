@@ -1,19 +1,29 @@
 locals {
   functions = {
     ingest = {
-      actions = ["dynamodb:PutItem"]
-      prefix  = "RAW#*"
-      timeout = 10
+      actions     = ["dynamodb:PutItem"]
+      prefix      = "RAW#*"
+      memory_size = 256
+      timeout     = 10
+      environment = {}
     }
     aggregate = {
-      actions = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:BatchWriteItem", "dynamodb:PutItem"]
-      prefix  = "*"
-      timeout = 55
+      actions     = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:BatchWriteItem", "dynamodb:PutItem"]
+      prefix      = "*"
+      memory_size = 1024
+      timeout     = 55
+      environment = {}
     }
     api = {
-      actions = ["dynamodb:GetItem", "dynamodb:BatchGetItem"]
-      prefix  = "MAP#*"
-      timeout = 10
+      actions     = ["dynamodb:GetItem", "dynamodb:BatchGetItem"]
+      prefix      = "MAP#*"
+      memory_size = 256
+      timeout     = 10
+      environment = {
+        ISSUER    = "https://${aws_cognito_user_pool.viewers.endpoint}"
+        CLIENT_ID = aws_cognito_user_pool_client.web.id
+        DOMAIN    = "https://${aws_cognito_user_pool_domain.web.domain}.auth.${var.aws_region}.amazoncognito.com"
+      }
     }
   }
   map_actions = [aws_lambda_function.weather["ingest"].arn]
@@ -62,24 +72,27 @@ resource "aws_iam_role_policy" "function" {
 }
 
 resource "aws_lambda_function" "weather" {
-  for_each         = local.functions
-  function_name    = "${local.name}-${each.key}"
-  role             = aws_iam_role.function[each.key].arn
+  for_each = local.functions
+
+  function_name = "${local.name}-${each.key}"
+  role          = aws_iam_role.function[each.key].arn
+
   filename         = "${path.module}/../bin/${each.key}.zip"
   source_code_hash = filebase64sha256("${path.module}/../bin/${each.key}.zip")
-  handler          = "bootstrap"
-  runtime          = "provided.al2023"
-  architectures    = ["arm64"]
-  memory_size      = each.key == "aggregate" ? 1024 : 256
-  timeout          = each.value.timeout
+
+  handler       = "bootstrap"
+  runtime       = "provided.al2023"
+  architectures = ["arm64"]
+  memory_size   = each.value.memory_size
+  timeout       = each.value.timeout
 
   environment {
-    variables = merge({ TABLE = aws_dynamodb_table.weather.name }, each.key == "api" ? {
-      ISSUER    = "https://${aws_cognito_user_pool.viewers.endpoint}"
-      CLIENT_ID = aws_cognito_user_pool_client.web.id
-      DOMAIN    = "https://${aws_cognito_user_pool_domain.web.domain}.auth.${var.aws_region}.amazoncognito.com"
-    } : {})
+    variables = merge(
+      { TABLE = aws_dynamodb_table.weather.name },
+      each.value.environment
+    )
   }
+
   depends_on = [aws_iam_role_policy.function]
 }
 
