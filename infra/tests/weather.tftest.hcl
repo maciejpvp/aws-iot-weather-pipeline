@@ -16,8 +16,8 @@ run "cold_path" {
   }
   command = plan
   assert {
-    condition     = length(aws_grafana_workspace.weather) == 0 && length(aws_iot_thing.station) == 0
-    error_message = "No implicit Grafana charges or example stations."
+    condition     = length(aws_iot_topic_rule.weather.lambda) == 1 && length(aws_iot_thing.station) == 0
+    error_message = "Project readings to the map without creating implicit devices."
   }
   assert {
     condition     = one(aws_s3_bucket_lifecycle_configuration.expiry["telemetry"].rule).filter[0].prefix == "errors/"
@@ -36,15 +36,14 @@ run "cold_path" {
 run "two_stations" {
   command = plan
   variables {
-    grafana_admin_group_id = "12345678-1234-1234-1234-123456789012"
     stations = {
       warsaw-001 = { city = "warsaw", certificate_arn = "arn:aws:iot:eu-central-1:123456789012:cert/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
       gdansk-001 = { city = "gdansk", certificate_arn = "arn:aws:iot:eu-central-1:123456789012:cert/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
     }
   }
   assert {
-    condition     = length(aws_grafana_workspace.weather) == 1 && length(aws_iot_policy_attachment.station) == 2
-    error_message = "Expected one workspace and two device policies."
+    condition     = length(aws_iot_policy_attachment.station) == 2
+    error_message = "Expected two device policies."
   }
   assert {
     condition     = jsondecode(aws_iot_policy.station["warsaw-001"].policy).Statement[1].Resource == "arn:aws:iot:eu-central-1:123456789012:topic/weather/warsaw/warsaw-001/telemetry"
@@ -68,4 +67,20 @@ run "reject_emulator_account_in_aws_root" {
     aws_account_id = "000000000000"
   }
   expect_failures = [var.aws_account_id]
+}
+
+run "map" {
+  command = plan
+  assert {
+    condition     = aws_dynamodb_table.weather.billing_mode == "PAY_PER_REQUEST" && aws_dynamodb_table.weather.ttl[0].enabled && aws_cloudwatch_event_rule.refresh.schedule_expression == "rate(1 minute)"
+    error_message = "Serve temporary snapshots and refresh once per minute."
+  }
+  assert {
+    condition     = aws_apigatewayv2_route.map.authorization_type == "JWT" && aws_apigatewayv2_route.map.route_key == "GET /api/map" && aws_cognito_user_pool.viewers.admin_create_user_config[0].allow_admin_create_user_only
+    error_message = "Only invited viewers can read the map."
+  }
+  assert {
+    condition     = length(aws_lambda_function.weather) == 3 && local.functions.api.actions == ["dynamodb:GetItem", "dynamodb:BatchGetItem"] && local.functions.api.prefix == "MAP#*"
+    error_message = "Map requests can only get precomputed pages."
+  }
 }

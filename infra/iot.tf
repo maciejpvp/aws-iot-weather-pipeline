@@ -98,11 +98,17 @@ resource "aws_iot_topic_rule" "weather" {
   sql_version = "2016-03-23"
   sql         = <<-SQL
     SELECT event_id, topic(3) AS station_id, topic(2) AS city, timestamp,
-           latitude, longitude, temperature, humidity, pressure, wind_speed,
+           latitude, longitude, temperature, humidity, pressure, wind_speed, wind_direction, rain_mm_h, district, street, country,
            topic(2) AS topic_city, topic(3) AS topic_station_id
     FROM 'weather/+/+/telemetry'
   SQL
 
+  dynamic "lambda" {
+    for_each = local.map_actions
+    content {
+      function_arn = lambda.value
+    }
+  }
   dynamic "firehose" {
     for_each = local.relay ? [] : [1]
     content {

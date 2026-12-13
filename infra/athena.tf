@@ -17,7 +17,7 @@ resource "aws_athena_named_query" "current" {
   name      = "${local.name}-current"
   database  = aws_glue_catalog_database.weather.name
   workgroup = aws_athena_workgroup.weather.name
-  query     = file("${path.module}/../dashboards/current.sql")
+  query     = file("${path.module}/current.sql")
 }
 
 output "athena_workgroup" {

@@ -7,38 +7,16 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"regexp"
 	"slices"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+
+	"weatheriot/internal/weather"
 )
 
-type Station struct {
-	ID        string  `json:"station_id"`
-	City      string  `json:"city"`
-	Latitude  float64 `json:"latitude"`
-	Longitude float64 `json:"longitude"`
-}
-
-var slug = regexp.MustCompile("^[a-zA-Z0-9_-]+$")
-
-func (s Station) Validate() error {
-	if !slug.MatchString(s.City) || !slug.MatchString(s.ID) || len(s.City) > 64 || len(s.ID) > 100 {
-		return fmt.Errorf("invalid city or station")
-	}
-	return nil
-}
-
-type Reading struct {
-	Station
-	EventID     string    `json:"event_id"`
-	Timestamp   time.Time `json:"timestamp"`
-	Temperature float64   `json:"temperature"`
-	Humidity    float64   `json:"humidity"`
-	Pressure    float64   `json:"pressure"`
-	WindSpeed   float64   `json:"wind_speed"`
-}
+type Station = weather.Station
+type Reading = weather.Reading
 
 func wait(token mqtt.Token) error {
 	if !token.WaitTimeout(10 * time.Second) {

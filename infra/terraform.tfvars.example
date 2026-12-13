@@ -14,6 +14,3 @@ stations = {
     certificate_arn = "arn:aws:iot:eu-central-1:123456789012:cert/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   }
 }
-
-# Set only after confirming costs, region and the group to grant workspace admin.
-# grafana_admin_group_id = "12345678-1234-1234-1234-123456789012"

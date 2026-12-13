@@ -1,5 +1,6 @@
 """Forward the IoT rule's projected bytes until the emulator supports its Firehose action."""
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
@@ -33,8 +34,17 @@ def relay(home, once=False):
                     return
                 time.sleep(1)
                 continue
-            result = firehose.put_record_batch(DeliveryStreamName=outputs["stream"],
-                                               Records=list(pool.map(fetch, keys)))
+            records = list(pool.map(fetch, keys))
+            if not once:
+                conn = HTTPConnection("127.0.0.1", 3000, timeout=60)
+                try:
+                    body = b"[" + b",".join(row["Data"] for row in records) + b"]"
+                    conn.request("POST", "/readings", body, {"Content-Type": "application/json"})
+                    if conn.getresponse().status != 204:
+                        raise RuntimeError("Local map ingestion failed")
+                finally:
+                    conn.close()
+            result = firehose.put_record_batch(DeliveryStreamName=outputs["stream"], Records=records)
             delivered = [{"Key": key} for key, row in zip(keys, result["RequestResponses"])
                          if "RecordId" in row]
             if delivered:

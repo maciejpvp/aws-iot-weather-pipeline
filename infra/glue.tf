@@ -41,10 +41,10 @@ resource "aws_glue_catalog_table" "telemetry" {
       serialization_library = "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe"
     }
     dynamic "columns" {
-      for_each = ["event_id", "station_id", "city", "timestamp", "latitude", "longitude", "temperature", "humidity", "pressure", "wind_speed", "topic_city", "topic_station_id"]
+      for_each = ["event_id", "station_id", "city", "timestamp", "latitude", "longitude", "temperature", "humidity", "pressure", "wind_speed", "topic_city", "topic_station_id", "district", "street", "wind_direction", "rain_mm_h", "country"]
       content {
         name = columns.value
-        type = contains(["latitude", "longitude", "temperature", "humidity", "pressure", "wind_speed"], columns.value) ? "double" : "string"
+        type = contains(["latitude", "longitude", "temperature", "humidity", "pressure", "wind_speed", "wind_direction", "rain_mm_h"], columns.value) ? "double" : "string"
       }
     }
   }

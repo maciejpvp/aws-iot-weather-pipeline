@@ -17,12 +17,12 @@ def environment(home):
     folder = config.parent
     endpoint = f"https://127.0.0.1:{int(folder.name)}"
     return dict(PATH=os.environ["PATH"], HOME=str(home), AWS_EC2_METADATA_DISABLED="true",
-                CHECKPOINT_DISABLE="1", AWS_DEFAULT_REGION="eu-central-1", AWS_PAGER="",
+                CHECKPOINT_DISABLE="1", AWS_REGION="eu-central-1", AWS_DEFAULT_REGION="eu-central-1", AWS_PAGER="",
                 AWS_CONFIG_FILE=str(config), AWS_CA_BUNDLE=str(folder/"ca.pem"),
                 AWS_SHARED_CREDENTIALS_FILE=str(folder/"emulator_credentials"), AWS_ENDPOINT_URL=endpoint)
 
 
-def deploy(home, devices=None, native=False):
+def wait_for_emulator(home):
     for _ in range(150):
         try:
             env = environment(home)
@@ -33,13 +33,20 @@ def deploy(home, devices=None, native=False):
         time.sleep(.1)
     else:
         raise RuntimeError("Missing emulator configuration. Check emulator.log")
+    return env
+
+
+def deploy(home, devices=None, native=False, plan_only=False):
+    env = wait_for_emulator(home)
     work = home / "infra"
     work.mkdir(exist_ok=True)
-    for path in [*INFRA.glob("*.tf"), ROOT/"local/providers.tf"]:
-        if path != INFRA/"providers.tf" and not (work/path.name).exists():
+    for path in INFRA.glob("*.tf"):
+        if path.name not in {"map.tf", "api.tf", "providers.tf"} and not (work/path.name).exists():
             (work/path.name).symlink_to(path)
-    if not (home/"dashboards").exists():
-        (home/"dashboards").symlink_to(ROOT/"dashboards")
+    if not (work/"providers.tf").exists():
+        (work/"providers.tf").symlink_to(ROOT/"local/providers.tf")
+    if not (work/"current.sql").exists():
+        (work/"current.sql").symlink_to(INFRA/"current.sql")
     (work/".terraform.lock.hcl").write_bytes((INFRA/".terraform.lock.hcl").read_bytes())
 
     def aws(*args):
@@ -65,14 +72,19 @@ def deploy(home, devices=None, native=False):
     else:
         inputs["gateway_certificate"] = certificate("fleet")
     (work/"terraform.tfvars.json").write_text(json.dumps(inputs))
-    print("Applying Terraform to", env["AWS_ENDPOINT_URL"], flush=True)
+    print("Planning Terraform for" if plan_only else "Applying Terraform to", env["AWS_ENDPOINT_URL"], flush=True)
     cache = INFRA/".terraform/providers"
     with (home/"terraform.log").open("w") as log:
         for command, *args in [
             ["init", "-lockfile=readonly", *([f"-plugin-dir={cache}"] if cache.exists() else [])],
-            ["validate"], ["plan", "-out=local.tfplan"], ["apply", "local.tfplan"],
+            ["validate"], ["plan", "-out=local.tfplan"],
         ]:
             subprocess.run(["terraform", command, "-no-color", *args], env=env, cwd=work, stdout=log, check=True)
+        if plan_only:
+            print("Emulator plan succeeded. No resources applied.")
+            return
+        subprocess.run(["terraform", "apply", "-no-color", "local.tfplan"], env=env, cwd=work,
+                       stdout=log, check=True)
     outputs = {k: v["value"] for k, v in json.loads(subprocess.check_output(
         ["terraform", "output", "-json"], cwd=work, env=env)).items()}
     if not re.fullmatch(r"127\.0\.0\.1:[0-9]+", outputs["mqtt_endpoint"]):
@@ -82,4 +94,8 @@ def deploy(home, devices=None, native=False):
 
 
 if __name__ == "__main__":
-    deploy(Path(sys.argv[1]).resolve())
+    home = Path(sys.argv[1]).resolve()
+    if "--serve" in sys.argv:
+        table = json.loads((home/"outputs.json").read_text())["map_table"]
+        os.execve(home/"map", ["map", "-relay"], dict(environment(home), TABLE=table))
+    deploy(home)

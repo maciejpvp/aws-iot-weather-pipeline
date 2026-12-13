@@ -21,16 +21,6 @@ variable "stations" {
   }
 }
 
-variable "grafana_admin_group_id" {
-  description = "Regional IAM Identity Center group ID. Leave null to omit the billable Managed Grafana workspace."
-  type        = string
-  default     = null
-  validation {
-    condition     = var.grafana_admin_group_id == null || can(regex("^([0-9a-f]{10}-)?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$", var.grafana_admin_group_id))
-    error_message = "Supply an Identity Center group ID."
-  }
-}
-
 variable "alert_email" {
   description = "Email for SNS alarm notifications and account-wide budget alerts."
   type        = string

@@ -8,7 +8,6 @@ import time
 
 import boto3
 
-from grafana import render
 from run import deploy, environment
 
 
@@ -81,15 +80,7 @@ def verify(home, native):
     results = query_rows("SELECT event_id, city, station_id, topic_city, topic_station_id FROM weather.telemetry")
     if {r[0]:r[1:] for r in results} != expected:
         raise ValueError(results)
-    render(home, len(stations))
-    board = json.loads((home/"boards/weather.json").read_text())
-    end = int(time.time() * 1000)
-    options = {"city": set(stations.values()), "station": set(stations)}
-    for variable in board["templating"]["list"]:
-        sql = variable["query"]["rawSQL"].replace("${__from}", str(end - 3_600_000)).replace("${__to}", str(end))
-        if {value for value, in query_rows(sql)} != options[variable["name"]]:
-            raise ValueError(f"Unexpected Athena filter options for {variable['name']}")
-    print("Verified MQTT event IDs, topic identity, Parquet, error routing and Athena dashboard filters")
+    print("Verified MQTT event IDs, topic identity, Parquet, error routing and Athena results")
 
 
 if __name__ == "__main__":

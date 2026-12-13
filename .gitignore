@@ -37,8 +37,9 @@ crash.*.log
 *.test
 coverage.out
 
-# Local dashboard exports
-/weather.json
+# Web build and dependencies
+/web/node_modules/
+/web/dist/
 
 # Local development tools and isolated sessions
 /.local/

@@ -1,231 +1,102 @@
-# Weather Telemetry Platform — AWS Architecture
+# Weather telemetry architecture
 
-## Goal
-
-Build a managed AWS IoT analytics platform for weather stations. Implement only the cold path in the first version. Use Terraform for infrastructure, Go for the device simulator, and Amazon Managed Grafana for visualization. Do not introduce a custom application backend or frontend unless explicitly requested.
-
-## Architecture
+## Data flow
 
 ```mermaid
-flowchart TD
-    Device[Weather stations / Go simulator] -->|MQTT over TLS| Broker[IoT Core MQTT Broker]
-    subgraph IoT[AWS IoT Core]
-        Broker --> Rule[IoT Rules Engine]
-    end
-    Rule -->|Direct PUT| Firehose[Amazon Data Firehose]
-    Firehose -->|Batched Parquet| S3[(S3 telemetry data lake)]
-    Firehose -->|Failed records| Errors[S3 error prefix]
-    Glue[AWS Glue Data Catalog] -. Schema .-> Firehose
-    Glue -. Table metadata .-> Athena[Amazon Athena]
-    Athena -->|Read telemetry| S3
-    Athena -->|Query results| Results[(S3 query results)]
-    Grafana[Amazon Managed Grafana] -->|Athena data source| Athena
-    Users[Dashboard users] --> Grafana
+flowchart LR
+    Station[MQTT device] -->|mTLS| IoT[IoT Core rule]
+    IoT -->|Direct PUT| Firehose
+    Glue -. schema .-> Firehose
+    Firehose -->|Parquet| Lake[(S3)]
+    Lake --> Athena
+    Glue -. partitions .-> Athena
+    Athena --> Results[(S3 results)]
+    IoT --> Ingest[Go ingest Lambda]
+    Ingest --> Raw[(DynamoDB observations)]
+    Timer[EventBridge every minute] --> Aggregate[Go aggregate Lambda]
+    Raw --> Aggregate
+    Aggregate --> Pages[(DynamoDB map pages)]
+    Browser[React map] --> Gateway[HTTP API Gateway]
+    Browser --> Cognito
+    Cognito -. JWT .-> Gateway
+    Gateway --> API[Go API Lambda]
+    Pages --> API
 ```
 
-Glue is a metadata dependency, not an ingestion stage. Athena queries S3 on demand; S3 does not push telemetry to Athena.
+The two DynamoDB boxes represent key families in one on-demand table. The archive is independent of map processing. An API request does no aggregation and has no access to raw observations, S3 or Athena.
 
-## 1. Ingestion — AWS IoT Core
+## Device contract
 
-- Use MQTT over TLS with device-specific X.509 certificates and least-privilege IoT policies.
-- Register IoT Things for stations; scope publish permissions to each station's authorized topic and client ID.
-- Topic: `weather/{city}/{stationId}/telemetry`.
-- Use QoS 1 where appropriate; consumers must account for possible duplicate deliveries.
-- Configure a native Firehose rule action and an IAM role allowing writes to the designated delivery stream. Configure rule error logging/action.
-- Do not use Lambda or Kinesis Data Streams between IoT Core and Firehose.
-
-Example IoT SQL:
-
-```sql
-SELECT *, topic(2) AS topic_city, topic(3) AS topic_station_id
-FROM 'weather/+/+/telemetry'
-```
-
-Ensure topic and payload identity cannot conflict; use authorized topic identity as canonical or validate it. Keep the final schema consistent with the rule output.
-
-Example payload (illustrative values):
+Publish to `weather/{city}/{stationId}/telemetry`. Each device has its own X.509 certificate and exact client/topic policy. The IoT SQL projection derives city and station ID from the topic, preserving topic aliases for archive audits. Each station has a stable, globally unique ID and a fixed address. Coordinates and address labels are device-supplied metadata. Validate or provision them separately before relying on them for official geographic attribution.
 
 ```json
 {
   "event_id": "warsaw-001-20261212T120000Z",
   "station_id": "warsaw-001",
+  "country": "PL",
   "city": "warsaw",
+  "district": "Śródmieście",
+  "street": "Marszałkowska",
   "timestamp": "2026-12-12T12:00:00Z",
   "latitude": 52.2297,
   "longitude": 21.0122,
-  "temperature": 25.4,
-  "humidity": 64.0,
+  "temperature": 19,
+  "humidity": 64,
   "pressure": 1013.2,
-  "wind_speed": 12.5
+  "wind_speed": 12.5,
+  "wind_direction": 145,
+  "rain_mm_h": 0.6
 }
 ```
 
-Units: Celsius, relative humidity percent, hPa, km/h. Event timestamps are UTC ISO 8601. Generate a unique stable event ID for each measurement, including across retries.
+Use UTC RFC 3339 event time and reuse the event ID, timestamp and payload across QoS 1 retries. Units are Celsius, percent relative humidity, hPa, km/h and degrees clockwise from north **toward** the destination. Convert meteorological source bearings with `(from + 180) % 360`. Devices must send district, street and wind direction for the map. The optional `rain_mm_h` is instantaneous precipitation intensity in mm/h. Other missing numeric observations are rejected on ingestion. Legacy Parquet columns remain in place and the new fields are appended.
 
-## 2. Delivery — Amazon Data Firehose
+The optional `country` field uses a two-letter uppercase code. It adds a country group above cities. A leading `@` in the map key separates these groups from legacy city slugs. Readings without this field retain their original city-first paths.
 
-- Source: Direct PUT; destination: S3.
-- Native JSON-to-Parquet format conversion using Glue Data Catalog schema, with Snappy compression.
-- Initial buffering hints: 64 MiB / 60 seconds; confirm compatibility with the chosen provider and conversion settings. These are hints, not a latency guarantee.
-- Use time-based S3 prefixes and a separate error output prefix.
-- Enable CloudWatch error logging and IAM permissions for S3, Glue and logging.
-- Avoid dynamic partitioning by city initially; low-volume partitions would increase small-file overhead.
+## Map storage and computation
 
-## 3. Storage — Amazon S3
+| DynamoDB partition key | Sort key | Body | TTL target |
+|---|---|---|---|
+| `RAW#00` … `RAW#15` | padded epoch ms + station ID + event ID | Validated reading | Event + 30 min |
+| `MAP#` | generation + page index | Countries and ungrouped cities | Generation + 61 min |
+| `MAP#@PL` | generation + page index | Polish cities | Generation + 61 min |
+| `MAP#@PL/warsaw` | generation + page index | Warsaw districts | Generation + 61 min |
+| `MAP#@PL/warsaw/Śródmieście` | generation + page index | Streets | Generation + 61 min |
+| `MAP#@PL/warsaw/Śródmieście/Marszałkowska` | generation + page index | Stations | Generation + 61 min |
+| `MAP#latest` | `current` | Latest generation and ordered list of committed timestamps | Generation + 61 min |
 
-Use separate private buckets for telemetry and Athena query results. Names must be globally unique.
+1. [Ingest](cmd/ingest/) validates a projected message, hashes the station ID across 16 partitions and writes an idempotent key. The map accepts events up to five minutes old and one minute ahead. The archive can retain late events.
+2. [Aggregate](internal/weather/aggregate.go) runs each minute. It queries each shard by sort-key range and follows DynamoDB continuation keys. It selects the latest event for each station in `(T−5min, T]`. This freshness limit does not determine the timeline duration. Future samples wait until their event time. The larger event ID breaks timestamp ties. Different reporting rates never give a station extra weight.
+3. At each level, compute count, centroid, geographic bounds, latest event time, mean/min/max temperature, mean humidity, pressure and wind speed. Average precipitation across reporting gauges only, including dry readings. Expose `rain: null` and `gauges: 0` when no gauge reports. Average east and north wind components separately using speed times sine and cosine of the bearing. Opposing winds may cancel even when mean scalar speed is high. Only fresh stations contribute to a snapshot. Older snapshots remain available until the history expires. Different station coverage across frames may influence the temperature change.
+4. [Storage](internal/store/dynamo.go) writes sorted pages of up to 50 points (64 for the country overview) using batches of up to 25 items. Retry unprocessed writes before conditionally advancing the generation pointer. Only complete generations enter the timeline. The manifest tracks the latest 60 snapshots within one hour. TTL includes a one-minute grace period. The API reads strongly consistent items. TTL performs asynchronous housekeeping. Explicit time windows control membership even if expired raw items still exist.
 
-```text
-weather-telemetry-<account>-<env>/
-  telemetry/year=2026/month=12/day=12/hour=12/*.parquet
-  errors/<error-type>/...
-weather-athena-results-<account>-<env>/
-  query-results/...
-```
+## HTTP and display
 
-Configure Firehose custom prefix with arrival timestamp expressions and an error prefix with the Firehose error output type expression. Partition time is ingestion time (UTC), not device event time. Late arrivals must be considered when querying event-time ranges.
-
-Enable public access blocks, server-side encryption, TLS-only access, and lifecycle rules. Proposed initial retention: telemetry retained indefinitely until a policy is agreed; query results expire after 7 days; error records after 30 days. Do not automatically delete telemetry without an explicit decision.
-
-## 4. Metadata — AWS Glue Data Catalog
-
-Create a Glue database `weather` and external table `telemetry` using Terraform. Configure Parquet format, S3 location and compatible schema for Firehose and Athena. Glue stores metadata, not telemetry.
-
-| Column | Type |
-|---|---|
-| event_id | string |
-| station_id | string |
-| city | string |
-| timestamp | string |
-| latitude | double |
-| longitude | double |
-| temperature | double |
-| humidity | double |
-| pressure | double |
-| wind_speed | double |
-| topic_city | string |
-| topic_station_id | string |
-
-Partition columns: `year`, `month`, `day`, `hour` (strings). Configure Athena partition projection with matching ranges, zero padding and `storage.location.template` matching the Firehose prefix exactly. Do not include partition columns as ordinary payload columns. Verify the table works with Firehose format conversion. No Glue Crawlers, ETL Jobs or Schema Registry in v1.
-
-## 5. Analytics — Amazon Athena
-
-- Use a dedicated workgroup, enforce encrypted S3 query results and configure a per-query scan limit.
-- Use partition predicates on every dashboard query to reduce scans. Filter by event timestamp separately.
-- Use SQL for recent measurements, historical time series, city/station comparisons and min/max/avg aggregations.
-- For current city conditions, select the latest valid measurement per station within a freshness window, then average across stations. Do not average all recent samples indiscriminately, as stations with different reporting rates would be weighted differently.
-- Deduplicate by event ID where relevant. Handle stale stations and empty results explicitly.
-
-Illustrative current city query (partition values shown for an example hour; generate the relevant partition predicates dynamically, including adjacent hours/days and allowed late arrival window):
-
-```sql
-WITH ranked AS (
-  SELECT city, station_id, temperature, humidity,
-         from_iso8601_timestamp("timestamp") AS event_time,
-         row_number() OVER (
-           PARTITION BY city, station_id
-           ORDER BY from_iso8601_timestamp("timestamp") DESC, event_id DESC
-         ) AS rn
-  FROM weather.telemetry
-  WHERE year = '2026' AND month = '12' AND day = '12' AND hour = '12'
-    AND from_iso8601_timestamp("timestamp") >= current_timestamp - INTERVAL '5' MINUTE
-    AND from_iso8601_timestamp("timestamp") <= current_timestamp
-)
-SELECT city, avg(temperature) AS avg_temperature,
-       avg(humidity) AS avg_humidity, count(*) AS active_stations,
-       max(event_time) AS latest_measurement
-FROM ranked WHERE rn = 1 GROUP BY city;
-```
-
-For historical charts, use time buckets appropriate to the selected range. Define whether historical averages represent measurements or equally weighted stations.
-
-## 6. Presentation — Amazon Managed Grafana
-
-Provision a workspace, configure supported authentication (e.g. IAM Identity Center), and grant a dedicated least-privilege data source role access to Athena workgroup, Glue metadata, telemetry S3 reads and query-results S3 operations. Configure the Athena data source plugin and provision dashboard JSON where practical.
-
-Dashboard panels:
-
-| Panel | Visualization |
-|---|---|
-| Current city temperature | Stat |
-| Humidity / pressure / wind | Stat or gauge |
-| Station locations and latest readings | Geomap |
-| Historical temperature | Time series |
-| City comparisons | Bar chart |
-| Active/stale stations and last measurement | Table |
-
-Dashboard variables: city, station and time range. Default refresh: 2–5 minutes. Show data freshness and missing/stale readings rather than presenting them as live. Use built-in Grafana styling and Canvas first; custom plugins are optional and depend on workspace support.
-
-Assumption: authenticated dashboard, not a public consumer weather application. Confirm workspace authentication and access requirements before deployment.
-
-## 7. Query cost / caching strategy
-
-Do not add an external cache in v1. Use Parquet, partition pruning, reasonable refresh intervals and Athena query result reuse where supported and eligible. Queries containing nondeterministic time expressions may not qualify. Do not assume that Grafana query caching is included or enabled.
-
-If repeated dashboard queries become costly, consider scheduled materialized aggregates stored in S3 or a dedicated serving layer (e.g. DynamoDB). This is a future optimization, not part of v1. Keep raw ingestion unchanged.
-
-## 8. Security, observability and costs
-
-- IAM: separate scoped roles for IoT rule, Firehose, Grafana and deployment.
-- Never commit device private keys, credentials, Grafana tokens or Terraform secrets; protect Terraform state. Prefer provisioning device private keys outside Terraform state.
-- CloudWatch: monitor IoT rule failures, Firehose delivery failures/data freshness and Athena query metrics. Configure alarms and SNS notifications where useful.
-- AWS Budgets: cost alerts; budgets are not a hard spending cap.
-- Managed Grafana can introduce recurring user/workspace-related costs even for small telemetry volumes; verify regional availability and pricing before enabling it.
-- No custom VPC, NAT Gateway or application servers are required for the proposed public AWS service endpoints.
-
-## 9. Terraform implementation
-
-Suggested layout for a new repository; if an existing repository is present, follow its conventions rather than restructuring unnecessarily.
+The [HTTP API](infra/api.tf) serves the Vite build at `/` and `/assets/{file}` from the API Lambda package. Public `/api/config` contains only login metadata. Invited users sign in with Cognito authorization code and PKCE. The map route requires a JWT and the openid scope. Use same-origin requests. No AWS credentials are embedded in the site.
 
 ```text
-infrastructure/
-  modules/
-    iot/
-    firehose/
-    storage/
-    glue/
-    athena/
-    grafana/
-    observability/
-  environments/
-    dev/
-    prod/
-simulator/
-  cmd/
-  internal/
-  go.mod
-dashboards/
-  weather.json
-ARCHITECTURE.md
+GET /api/map
+GET /api/map?parent=%40DE&history=1
+GET /api/map?parent=%40PL%2Fwarsaw&page=0&history=1
+GET /api/map?parent=%40PL%2Fwarsaw%2F%C5%9Ar%C3%B3dmie%C5%9Bcie&history=1&after=<epoch-ms>
+GET /api/map?parent=...&page=1&version=<epoch-ms>
 ```
 
-Use pinned provider constraints and a lockfile, configurable region (suggested `eu-central-1`, subject to service availability), environment and resource naming. Separate environment state. Do not duplicate module logic. Keep outputs limited to useful non-secret identifiers and endpoints.
+A snapshot contains UTC `at`, `points` with `name` and `current` statistics, and an optional `next` page index. Single-snapshot clients can pin a generation with `version`. The dashboard uses `history=1` for an ascending array of snapshots from one geographic page. `after` is an exclusive timestamp in milliseconds. It cannot be combined with `version`. A missing page at a historical timestamp has empty points. No new snapshots gives an empty array. Invalid input returns 400, an absent single page returns 404 and storage failures return 503.
 
-Implementation order:
+[History reads](internal/store/history.go) fetch the manifest and use DynamoDB BatchGetItem for up to 60 exact page keys. The reader retries unprocessed keys and restores chronological order. The browser caches the hour for visited areas, with 15, 30 and 60 minute display ranges. It checks active branches every 30 seconds for newer generations only. Playback and layer switches use cached frames. When a new branch enters view, its initial request loads the retained hour for that page. Requests for branches that leave the viewport are cancelled. Cache eviction targets 36 recently used pages.
 
-1. S3 buckets and Glue schema/partition projection.
-2. Firehose and its IAM permissions.
-3. IoT Core rule and device access configuration.
-4. Athena workgroup and query validation.
-5. Grafana workspace, data source and dashboards.
-6. CloudWatch, SNS and budgets.
-7. Go simulator and end-to-end testing.
+The [map camera](web/src/camera.ts) zooms continuously around the pointer or pinch midpoint. Aggregate bounds carry west, south, east and north coordinates of reporting sensors. As zoom increases, the browser resolves intersecting branches from countries to cities, districts, streets and stations, keeping coarser markers during loading. MapLibre GL JS and react-map-gl handle camera motion. The browser requests the [OpenFreeMap dark style](https://tiles.openfreemap.org/styles/dark), vector tiles, glyphs and sprites directly. This exposes the requested basemap areas to the tile provider. Weather data and login tokens stay on the application origin.
 
-Use actual dependency references, avoiding unnecessary explicit `depends_on`. Verify current AWS and Terraform provider documentation for exact arguments and constraints. Run `terraform fmt`, `terraform init`, `terraform validate` and `terraform plan`; do not apply or provision billable infrastructure without explicit approval. If workspace/data source bootstrap needs an additional provider or authentication step, document it rather than hardcoding credentials.
+The [deck.gl overlay](web/src/Map.tsx) uses BitmapLayer for [inverse-distance interpolation](web/src/field.ts), TripsLayer for downwind trails and ScatterplotLayer with TextLayer for pickable measurements. Trail geometry follows the vector field. The animation clock advances independently of the timeline. Temperature colors use a global scale at low zoom and a local scale spanning the selected history near sensors. Changes compare each point with its first frame in the selected window. Missing baseline measurements give no delta. Sensor influence tapers with distance. In AWS and relay mode the weather overlay remains transparent beyond sensor coverage.
 
-## 10. Acceptance criteria
+The standalone server advertises `globalModel` in its configuration. Only this mode supports `GET /api/field?z=4&x=8&y=5&at=<epoch-ms>`. The [Go model](cmd/local/field.go) returns a synthetic Web Mercator grid for the requested minute. Cells are row-major tuples of temperature, east and north wind components and precipitation. Adjacent grids include shared edge samples. The [browser](web/src/tiles.ts) requests visible tiles at one zoom below the integer map zoom, wraps longitude, cancels obsolete loads and caches up to 180,000 samples keyed by tile and time. The change layer also requests the first frame of the selected interval. No additional AWS services are required.
 
-- Simulator publishes authorized MQTT measurements from multiple stations and cities.
-- IoT rule delivers telemetry to Firehose without intermediate compute.
-- Firehose produces readable Parquet files under expected time partitions and routes conversion failures to the error prefix.
-- Athena reads new data without running a Glue crawler or manually registering partitions.
-- Current-condition query uses latest fresh measurement per station; historical queries prune partitions.
-- Grafana displays current and historical data with city/station filters and freshness indicators.
-- Error monitoring, scoped IAM and cost controls are configured.
-- Terraform validation and plan succeed, or any external blockers are documented.
+The [alignment heuristic](web/src/weather.ts) uses a minimum 0.5°C difference between cities, at least 0.3°C warming in the cooler one, and a resultant wind of at least 15 km/h at the warmer one within 15° of the destination bearing. Among matches involving the selected city it chooses the strongest downwind component. These are display defaults. Inferring air-mass travel would require additional spatial and temporal evidence.
 
-## Explicitly out of scope (v1)
+## Archive and operations
 
-Kinesis Data Streams, Apache Flink, IoT SiteWise, Lambda processing, DynamoDB, Redis/ElastiCache, API Gateway, WebSocket live updates, Step Functions, custom frontend/backend, ECS, and a separate hot path.
-
-Do not add these services merely for architectural completeness. The objective is a minimal, maintainable cold-path analytics platform. Freshness is near-real-time at best and depends on delivery buffering, query execution and dashboard refresh; no guaranteed end-to-end latency has been established.
+- Firehose uses native Direct PUT, Glue schema conversion, Snappy Parquet and 64 MiB / 60 s buffering hints. Private TLS-only S3 buckets store telemetry and encrypted Athena results. UTC arrival prefixes follow `telemetry/year=YYYY/month=MM/day=DD/hour=HH/`. Glue projects those partitions. Filter event time separately. See [current.sql](infra/current.sql).
+- Raw telemetry has no automatic expiry. Failed conversions expire after 30 days, query results after seven. Athena enforces a 1 GiB per-query scan cutoff. Deployment roles, station access and Lambda roles are separate. CloudWatch monitors ingestion, delivery, Athena and Lambda errors. SNS and the account-wide budget send notifications. The budget does not cap charges.
+- Read volume on the website depends on the selected page. Refresh cost depends on ingestion rate and parent count. At 15,000 stations reporting every two minutes a five-minute freshness window averages roughly 37,500 observations across all shards. The complete European fleet produces 5,695 pages per refresh. The standalone preview indexes station membership once, retains only the overview history and regenerates details by event time. The DynamoDB pipeline publishes every page in each generation. Widely dispersed stations can generate many more. Watch duration, throttling, consumed capacity and snapshot age before scaling. The refresh timeout is 55 seconds. If growth requires incremental processing, preserve the per-station weighting and publication contract.
+- Keep the provider lockfile, private state and per-environment workspaces. Use plans for review. Do not run `terraform apply` against AWS without explicit approval.

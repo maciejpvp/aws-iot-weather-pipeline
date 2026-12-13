@@ -2,6 +2,7 @@ variable "port" { type = number }
 variable "relay" { type = bool }
 
 locals {
+  map_actions = []
   environment = "local"
   relay       = var.relay
   endpoint    = "https://127.0.0.1:${var.port}"
@@ -15,6 +16,7 @@ provider "aws" {
   s3_use_path_style   = true
   default_tags { tags = local.tags }
   endpoints {
+    dynamodb   = local.endpoint
     iot        = local.endpoint
     firehose   = local.endpoint
     glue       = local.endpoint
@@ -26,7 +28,6 @@ provider "aws" {
     budgets    = local.endpoint
     cloudwatch = local.endpoint
     logs       = local.endpoint
-    grafana    = local.endpoint
   }
 }
 
@@ -60,7 +61,7 @@ resource "aws_iot_policy" "fleet" {
     Version = "2012-10-17"
     Statement = [
       { Effect = "Allow", Action = "iot:Connect", Resource = "${local.iot_arn}:client/weather-fleet" },
-      { Effect = "Allow", Action = "iot:Publish", Resource = "${local.iot_arn}:topic/weather/*/pl-*/telemetry" }
+      { Effect = "Allow", Action = "iot:Publish", Resource = ["${local.iot_arn}:topic/weather/*/pl-*/telemetry", "${local.iot_arn}:topic/weather/*/eu-*/telemetry"] }
     ]
   })
 }
@@ -70,3 +71,5 @@ resource "aws_iot_policy_attachment" "fleet" {
   policy = aws_iot_policy.fleet[0].name
   target = var.gateway_certificate
 }
+
+output "map_table" { value = aws_dynamodb_table.weather.name }
