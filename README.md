@@ -72,6 +72,8 @@ cp -n infra/terraform.tfvars.example infra/dev.tfvars
 terraform -chdir=infra plan -var-file=dev.tfvars
 ```
 
-The default workspace maps to dev. Avoid a second workspace named dev. Use separate state and a separate account or region for prod because Glue uses the fixed name `weather.telemetry`. Protect local state and backups. On an existing installation, remove obsolete workspace administration inputs from private tfvars and inspect all planned deletions before approval.
+The `default` workspace maps to dev. The only other supported workspace is `prod`. Use a separate account or region for prod because Glue uses the fixed name `weather.telemetry` and both IoT rules would consume the same MQTT topics. The repository uses local state. Before sharing deployment access, arrange private remote state with locking and recovery for each environment.
+
+Treat `stations` as the complete device inventory. Omitting it defaults to an empty map and can plan removal of every managed thing, policy and certificate attachment. The certificates themselves are managed outside Terraform. On an existing installation, remove obsolete workspace administration inputs from private tfvars and inspect all planned deletions before approval.
 
 After deployment, invite users in the Cognito pool identified by `viewer_pool_id` and open `website_url`. Confirm the SNS email subscription. Verify anonymous map requests return 401, sign in, publish two authorized station events, and verify both data paths. Allow several refresh cycles to build a timeline. Check rejected topics, IAM restrictions, alarm delivery and actual DynamoDB consumption in AWS.

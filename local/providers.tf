@@ -1,10 +1,7 @@
 variable "port" { type = number }
-variable "relay" { type = bool }
 
 locals {
-  map_actions = []
   environment = "local"
-  relay       = var.relay
   endpoint    = "https://127.0.0.1:${var.port}"
   # Both Firehose and Athena internal writes fail with the SecureTransport deny.
   tls_buckets = {}
@@ -29,19 +26,6 @@ provider "aws" {
     cloudwatch = local.endpoint
     logs       = local.endpoint
   }
-}
-
-resource "aws_iam_role_policy" "relay" {
-  count = local.relay ? 1 : 0
-  role  = aws_iam_role.rule.id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow"
-      Action   = "s3:PutObject"
-      Resource = "${aws_s3_bucket.lake["telemetry"].arn}/relay/*"
-    }]
-  })
 }
 
 output "bucket" { value = aws_s3_bucket.lake["telemetry"].bucket }

@@ -9,7 +9,6 @@ variable "aws_account_id" {
 
 locals {
   environment = terraform.workspace == "default" ? "dev" : terraform.workspace
-  relay       = false
   tls_buckets = aws_s3_bucket.lake
 }
 

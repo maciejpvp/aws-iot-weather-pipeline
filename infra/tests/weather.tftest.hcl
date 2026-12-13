@@ -25,6 +25,13 @@ run "cold_path" {
     error_message = "Never expire raw telemetry."
   }
   assert {
+    condition = alltrue([
+      for bucket in aws_s3_bucket_public_access_block.lake :
+      bucket.block_public_acls && bucket.ignore_public_acls && bucket.block_public_policy && bucket.restrict_public_buckets
+    ]) && length(aws_s3_bucket_public_access_block.lake) == length(aws_s3_bucket.lake)
+    error_message = "Block public access to every archive and query results bucket."
+  }
+  assert {
     condition     = aws_kinesis_firehose_delivery_stream.weather.extended_s3_configuration[0].buffering_size == 64 && aws_kinesis_firehose_delivery_stream.weather.extended_s3_configuration[0].buffering_interval == 60
     error_message = "Conversion requires the agreed buffering hints."
   }
@@ -77,6 +84,37 @@ run "reject_emulator_account_in_aws_root" {
   expect_failures = [var.aws_account_id]
 }
 
+run "reject_foreign_certificate" {
+  command = plan
+  variables {
+    stations = {
+      station = { city = "warsaw", certificate_arn = "arn:aws:iot:eu-central-1:999999999999:cert/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    }
+  }
+  expect_failures = [var.stations]
+}
+
+run "reject_shared_certificate" {
+  command = plan
+  variables {
+    stations = {
+      first  = { city = "warsaw", certificate_arn = "arn:aws:iot:eu-central-1:123456789012:cert/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+      second = { city = "gdansk", certificate_arn = "arn:aws:iot:eu-central-1:123456789012:cert/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    }
+  }
+  expect_failures = [var.stations]
+}
+
+run "reject_wrong_region" {
+  command = plan
+  variables {
+    stations = {
+      station = { city = "warsaw", certificate_arn = "arn:aws:iot:eu-west-1:123456789012:cert/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    }
+  }
+  expect_failures = [var.stations]
+}
+
 run "map" {
   command = plan
   assert {
@@ -101,11 +139,25 @@ run "map" {
     error_message = "Serve temporary snapshots and refresh once per minute."
   }
   assert {
-    condition     = aws_apigatewayv2_route.map.authorization_type == "JWT" && aws_apigatewayv2_route.map.route_key == "GET /api/map" && aws_cognito_user_pool.viewers.admin_create_user_config[0].allow_admin_create_user_only
+    condition = (
+      aws_apigatewayv2_route.map.authorization_type == "JWT" &&
+      aws_apigatewayv2_route.map.route_key == "GET /api/map" &&
+      one(aws_apigatewayv2_route.map.authorization_scopes) == "openid" &&
+      keys(aws_apigatewayv2_route.assets) == ["GET /", "GET /api/config", "GET /assets/{file}"] &&
+      aws_cognito_user_pool.viewers.admin_create_user_config[0].allow_admin_create_user_only
+    )
     error_message = "Only invited viewers can read the map."
   }
   assert {
-    condition     = length(aws_lambda_function.weather) == 3 && local.functions.api.actions == ["dynamodb:GetItem", "dynamodb:BatchGetItem"] && local.functions.api.prefix == "MAP#*"
-    error_message = "Map requests can only get precomputed pages."
+    condition = { for name, config in local.functions : name => config.dynamodb } == {
+      ingest = { "RAW#*" = ["dynamodb:PutItem"] }
+      aggregate = {
+        "RAW#*"      = ["dynamodb:Query"]
+        "MAP#*"      = ["dynamodb:BatchWriteItem"]
+        "MAP#latest" = ["dynamodb:GetItem", "dynamodb:PutItem"]
+      }
+      api = { "MAP#*" = ["dynamodb:GetItem", "dynamodb:BatchGetItem"] }
+    }
+    error_message = "Only ingest can write raw readings. Only aggregate can publish map pages and advance the manifest."
   }
 }

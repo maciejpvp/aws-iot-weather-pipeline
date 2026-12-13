@@ -7,14 +7,8 @@ locals {
 
 resource "aws_s3_bucket" "lake" {
   for_each = local.buckets
-  bucket   = "weather-${each.key}-${local.account}-${local.environment}"
 
-  lifecycle {
-    precondition {
-      condition     = contains(["default", "prod"], terraform.workspace)
-      error_message = "Use the default workspace for dev or prod for production."
-    }
-  }
+  bucket = "weather-${each.key}-${local.account}-${local.environment}"
 }
 
 resource "aws_s3_bucket_public_access_block" "lake" {

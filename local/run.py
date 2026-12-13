@@ -36,18 +36,23 @@ def wait_for_emulator(home):
     return env
 
 
-def deploy(home, devices=None, native=False, plan_only=False):
-    env = wait_for_emulator(home)
+def terraform_root(home):
     work = home / "infra"
     work.mkdir(exist_ok=True)
-    for path in INFRA.glob("*.tf"):
-        if path.name not in {"map.tf", "api.tf", "providers.tf"} and not (work/path.name).exists():
-            (work/path.name).symlink_to(path)
-    if not (work/"providers.tf").exists():
-        (work/"providers.tf").symlink_to(ROOT/"local/providers.tf")
-    if not (work/"current.sql").exists():
-        (work/"current.sql").symlink_to(INFRA/"current.sql")
+    # New AWS-only resources and backends must never enter the emulator by default.
+    shared = ("main.tf", "versions.tf", "variables.tf", "iot.tf", "firehose.tf",
+              "storage.tf", "glue.tf", "athena.tf", "current.sql", "dynamodb.tf", "observability.tf")
+    for folder, files in ((INFRA, shared), (ROOT / "local", ("providers.tf", "routing.tf"))):
+        for name in files:
+            if not (work / name).exists():
+                (work / name).symlink_to(folder / name)
     (work/".terraform.lock.hcl").write_bytes((INFRA/".terraform.lock.hcl").read_bytes())
+    return work
+
+
+def deploy(home, devices=None, native=False, plan_only=False):
+    env = wait_for_emulator(home)
+    work = terraform_root(home)
 
     def aws(*args):
         return json.loads(subprocess.check_output(

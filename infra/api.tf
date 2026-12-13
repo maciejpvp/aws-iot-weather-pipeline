@@ -1,3 +1,7 @@
+locals {
+  viewer_issuer = "https://${aws_cognito_user_pool.viewers.endpoint}"
+}
+
 resource "aws_apigatewayv2_api" "weather" {
   name          = local.name
   protocol_type = "HTTP"
@@ -44,7 +48,7 @@ resource "aws_apigatewayv2_authorizer" "viewers" {
   authorizer_type  = "JWT"
   identity_sources = ["$request.header.Authorization"]
   jwt_configuration {
-    issuer   = "https://${aws_cognito_user_pool.viewers.endpoint}"
+    issuer   = local.viewer_issuer
     audience = [aws_cognito_user_pool_client.web.id]
   }
 }
@@ -55,6 +59,9 @@ resource "aws_apigatewayv2_integration" "api" {
   integration_uri        = aws_lambda_function.weather["api"].invoke_arn
   integration_method     = "POST"
   payload_format_version = "2.0"
+
+  # Auto-deployed routes can receive traffic as soon as the integration exists.
+  depends_on = [aws_lambda_permission.api]
 }
 
 resource "aws_apigatewayv2_route" "assets" {

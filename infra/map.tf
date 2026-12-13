@@ -1,43 +1,49 @@
 locals {
   functions = {
     ingest = {
-      actions     = ["dynamodb:PutItem"]
-      prefix      = "RAW#*"
+      dynamodb = {
+        "RAW#*" = ["dynamodb:PutItem"]
+      }
       memory_size = 256
       timeout     = 10
       environment = {}
     }
     aggregate = {
-      actions     = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:BatchWriteItem", "dynamodb:PutItem"]
-      prefix      = "*"
+      dynamodb = {
+        "RAW#*"      = ["dynamodb:Query"]
+        "MAP#*"      = ["dynamodb:BatchWriteItem"]
+        "MAP#latest" = ["dynamodb:GetItem", "dynamodb:PutItem"]
+      }
       memory_size = 1024
       timeout     = 55
       environment = {}
     }
     api = {
-      actions     = ["dynamodb:GetItem", "dynamodb:BatchGetItem"]
-      prefix      = "MAP#*"
+      dynamodb = {
+        "MAP#*" = ["dynamodb:GetItem", "dynamodb:BatchGetItem"]
+      }
       memory_size = 256
       timeout     = 10
       environment = {
-        ISSUER    = "https://${aws_cognito_user_pool.viewers.endpoint}"
+        ISSUER    = local.viewer_issuer
         CLIENT_ID = aws_cognito_user_pool_client.web.id
         DOMAIN    = "https://${aws_cognito_user_pool_domain.web.domain}.auth.${var.aws_region}.amazoncognito.com"
       }
     }
   }
-  map_actions = [aws_lambda_function.weather["ingest"].arn]
 }
 
 resource "aws_cloudwatch_log_group" "function" {
-  for_each          = local.functions
+  for_each = local.functions
+
   name              = "/aws/lambda/${local.name}-${each.key}"
   retention_in_days = 30
 }
 
 resource "aws_iam_role" "function" {
   for_each = local.functions
-  name     = "${local.name}-${each.key}"
+
+  name = "${local.name}-${each.key}"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -50,24 +56,26 @@ resource "aws_iam_role" "function" {
 
 resource "aws_iam_role_policy" "function" {
   for_each = local.functions
-  role     = aws_iam_role.function[each.key].id
+
+  role = aws_iam_role.function[each.key].id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
-      {
+    Statement = concat(
+      [for key, actions in each.value.dynamodb : {
         Effect   = "Allow"
-        Action   = each.value.actions
+        Action   = actions
         Resource = aws_dynamodb_table.weather.arn
         Condition = {
-          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = [each.value.prefix] }
+          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = [key] }
+          Null                      = { "dynamodb:LeadingKeys" = "false" }
         }
-      },
-      {
+      }],
+      [{
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
         Resource = "${aws_cloudwatch_log_group.function[each.key].arn}:*"
-      }
-    ]
+      }]
+    )
   })
 }
 
@@ -96,14 +104,6 @@ resource "aws_lambda_function" "weather" {
   depends_on = [aws_iam_role_policy.function]
 }
 
-resource "aws_lambda_permission" "iot" {
-  action         = "lambda:InvokeFunction"
-  function_name  = aws_lambda_function.weather["ingest"].function_name
-  principal      = "iot.amazonaws.com"
-  source_account = local.account
-  source_arn     = "${local.iot_arn}:rule/${local.rule}"
-}
-
 resource "aws_cloudwatch_event_rule" "refresh" {
   name                = "${local.name}-refresh"
   schedule_expression = "rate(1 minute)"
@@ -123,10 +123,11 @@ resource "aws_cloudwatch_event_target" "refresh" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "function" {
-  for_each            = local.functions
+  for_each = aws_lambda_function.weather
+
   alarm_name          = "${local.name}-${each.key}-errors"
   namespace           = "AWS/Lambda"
-  dimensions          = { FunctionName = aws_lambda_function.weather[each.key].function_name }
+  dimensions          = { FunctionName = each.value.function_name }
   metric_name         = "Errors"
   statistic           = "Sum"
   period              = 300
