@@ -79,8 +79,8 @@ func (r Reading) ValidateAt(now time.Time) error {
 	return nil
 }
 
-// Decode validates one projected IoT message for the serving window.
-func Decode(data json.RawMessage, now time.Time) (Reading, error) {
+// Decode checks the required fields of a projected IoT message before validation.
+func Decode(data json.RawMessage) (Reading, error) {
 	var fields map[string]json.RawMessage
 	var r Reading
 	if err := json.Unmarshal(data, &fields); err != nil {
@@ -92,8 +92,6 @@ func Decode(data json.RawMessage, now time.Time) (Reading, error) {
 			return r, fmt.Errorf("missing %s", name)
 		}
 	}
-	if err := json.Unmarshal(data, &r); err != nil {
-		return r, err
-	}
-	return r, r.ValidateAt(now)
+	err := json.Unmarshal(data, &r)
+	return r, err
 }

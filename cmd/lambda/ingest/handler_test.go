@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"weatheriot/internal/store"
 	"weatheriot/internal/weather"
 )
 
@@ -15,7 +16,7 @@ type testRecorder struct {
 	err error
 }
 
-func (db *testRecorder) Record(_ context.Context, r weather.Reading) error {
+func (db *testRecorder) Record(_ context.Context, r store.RawObservation) error {
 	db.id = r.ID
 	return db.err
 }
@@ -26,14 +27,23 @@ func TestIngest(t *testing.T) {
 	if err := handle(t.Context(), json.RawMessage(`{}`)); err == nil || err == db.err {
 		t.Fatal("invalid reading reached storage", err)
 	}
-	data, err := json.Marshal(weather.Reading{
+	reading := weather.Reading{
 		Station: weather.Station{ID: "one", City: "warsaw", District: "Wola", Street: "Prosta"},
 		EventID: "x", Timestamp: time.Now(), Pressure: 1000,
-	})
+	}
+	data, err := json.Marshal(reading)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := handle(t.Context(), data); err != db.err || db.id != "one" {
 		t.Fatal("missing reading or write error", db.id, err)
+	}
+	reading.Timestamp = reading.Timestamp.Add(-time.Hour)
+	data, err = json.Marshal(reading)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := handle(t.Context(), data); err == nil || err == db.err {
+		t.Fatal("stale reading reached storage", err)
 	}
 }

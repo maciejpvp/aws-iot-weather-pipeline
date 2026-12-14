@@ -68,20 +68,25 @@ func (field jsonField[T]) unmarshal(row item) (T, error) {
 
 const shards = 16
 
-type measurement struct{ weather.Reading }
+// RawObservation stores one station measurement.
+type RawObservation struct{ weather.Reading }
 
 func partition(shard uint32) string { return fmt.Sprintf("RAW#%02d", shard) }
 
-func (m measurement) marshal() (*dynamodb.PutItemInput, error) {
+func (o RawObservation) key() key {
 	h := fnv.New32a()
-	h.Write([]byte(m.ID))
-	k := key{partition(h.Sum32() % shards), stamp(m.Timestamp.UnixMilli()) + "#" + m.ID + "#" + m.EventID}
-	return readingBody.marshal(k, m.Timestamp.Add(30*time.Minute), m.Reading)
+	h.Write([]byte(o.ID))
+	return key{partition(h.Sum32() % shards), stamp(o.Timestamp.UnixMilli()) + "#" + o.ID + "#" + o.EventID}
 }
 
-type mapPage struct {
-	parent string
-	number int
+func (o RawObservation) marshal() (*dynamodb.PutItemInput, error) {
+	return readingBody.marshal(o.key(), o.Timestamp.Add(30*time.Minute), o.Reading)
+}
+
+// MapPage identifies a page within a geographic branch and generation.
+type MapPage struct {
+	Parent string
+	Number int
 	mapdata.Page
 }
 
@@ -91,48 +96,57 @@ func pageKey(parent string, number int, version int64) key {
 
 func mapExpiry(at time.Time) time.Time { return at.Add(mapdata.History + time.Minute) }
 
-func (p mapPage) marshal() (*dynamodb.PutItemInput, error) {
-	return pageBody.marshal(pageKey(p.parent, p.number, p.At.UnixMilli()), mapExpiry(p.At), p.Page)
+func (p MapPage) marshal() (*dynamodb.PutItemInput, error) {
+	return pageBody.marshal(pageKey(p.Parent, p.Number, p.At.UnixMilli()), mapExpiry(p.At), p.Page)
 }
 
-type manifest struct {
-	generation int64
-	frames     []int64
+// MapManifest lists complete generations from oldest to newest.
+type MapManifest struct {
+	Generation time.Time
+	Frames     []time.Time
 }
 
 func manifestKey() key { return key{"MAP#latest", "current"} }
 
-func (m manifest) marshal() (*dynamodb.PutItemInput, error) {
-	input, err := frameList.marshal(manifestKey(), mapExpiry(time.UnixMilli(m.generation)), m.frames)
+func (m MapManifest) marshal() (*dynamodb.PutItemInput, error) {
+	frames := make([]int64, len(m.Frames))
+	for i, at := range m.Frames {
+		frames[i] = at.UnixMilli()
+	}
+	input, err := frameList.marshal(manifestKey(), mapExpiry(m.Generation), frames)
 	if err != nil {
 		return nil, err
 	}
-	generation := str(stamp(m.generation))
+	generation := str(stamp(m.Generation.UnixMilli()))
 	input.Item["generation"] = generation
 	input.ConditionExpression = aws.String("attribute_not_exists(pk) OR generation < :next")
 	input.ExpressionAttributeValues = item{":next": generation}
 	return input, nil
 }
 
-func decodeManifest(row item) (manifest, error) {
+func decodeManifest(row item) (MapManifest, error) {
 	generation, err := text(row, "generation")
 	if err != nil {
-		return manifest{}, err
+		return MapManifest{}, err
 	}
 	ms, err := strconv.ParseInt(generation, 10, 64)
 	if err != nil {
-		return manifest{}, fmt.Errorf("invalid map generation: %w", err)
+		return MapManifest{}, fmt.Errorf("invalid map generation: %w", err)
 	}
 	frames, err := frameList.unmarshal(row)
 	if err != nil {
-		return manifest{}, err
+		return MapManifest{}, err
 	}
-	return manifest{ms, frames}, nil
+	m := MapManifest{Generation: time.UnixMilli(ms).UTC(), Frames: make([]time.Time, len(frames))}
+	for i, frame := range frames {
+		m.Frames[i] = time.UnixMilli(frame).UTC()
+	}
+	return m, nil
 }
 
-func (m manifest) after(ms int64) []int64 {
-	for len(m.frames) > 0 && m.frames[0] <= ms {
-		m.frames = m.frames[1:]
+func (m MapManifest) after(at time.Time) []time.Time {
+	for len(m.Frames) > 0 && !m.Frames[0].After(at) {
+		m.Frames = m.Frames[1:]
 	}
-	return m.frames
+	return m.Frames
 }

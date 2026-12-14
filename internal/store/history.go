@@ -12,7 +12,7 @@ import (
 	"weatheriot/internal/mapdata"
 )
 
-func (s *Store) versions(ctx context.Context, after int64) ([]int64, error) {
+func (s *Store) versions(ctx context.Context, after time.Time) ([]time.Time, error) {
 	current, err := load(ctx, s, manifestKey(), decodeManifest)
 	if err != nil || current == nil {
 		return nil, err
@@ -23,15 +23,15 @@ func (s *Store) versions(ctx context.Context, after int64) ([]int64, error) {
 // History reads one geographic page across published snapshots, never raw events.
 // BatchGetItem is unordered and can return a subset under throttling.
 func (s *Store) History(ctx context.Context, parent string, n int, after int64) ([]mapdata.Page, error) {
-	versions, err := s.versions(ctx, after)
+	versions, err := s.versions(ctx, time.UnixMilli(after))
 	if err != nil {
 		return nil, err
 	}
 	frames := make([]mapdata.Page, len(versions))
 	positions := make(map[int64]int, len(versions))
 	keys := make([]item, 0, len(versions))
-	for i, ms := range versions {
-		at := time.UnixMilli(ms).UTC()
+	for i, at := range versions {
+		ms := at.UnixMilli()
 		frames[i] = mapdata.Page{At: at, Points: []mapdata.Point{}}
 		positions[ms] = i
 		keys = append(keys, pageKey(parent, n, ms).attributes())

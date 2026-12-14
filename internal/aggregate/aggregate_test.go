@@ -1,8 +1,6 @@
 package aggregate
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"math"
 	"testing"
@@ -65,40 +63,5 @@ func TestRainGauges(t *testing.T) {
 	add(&s, weather.Reading{Rain: &wet})
 	if s.Count != 3 || s.Gauges != 2 || s.Rain == nil || *s.Rain != 3 {
 		t.Fatalf("unexpected rain aggregate: %+v", s)
-	}
-}
-
-type snapshotStore struct {
-	cutoff              time.Time
-	version             time.Time
-	pages               mapdata.Pages
-	loadErr, publishErr error
-}
-
-func (s *snapshotStore) Recent(_ context.Context, at time.Time) ([]weather.Reading, error) {
-	s.cutoff = at
-	return []weather.Reading{{Station: weather.Station{ID: "one", City: "warsaw"}, Timestamp: at}}, s.loadErr
-}
-
-func (s *snapshotStore) Publish(_ context.Context, at time.Time, pages mapdata.Pages) error {
-	s.version, s.pages = at, pages
-	return s.publishErr
-}
-
-func TestRefresh(t *testing.T) {
-	now := time.Now()
-	db := &snapshotStore{loadErr: errors.New("load failed")}
-	if err := Refresh(t.Context(), db, now); err != db.loadErr || db.pages != nil {
-		t.Fatal("published after a failed load", err)
-	}
-	db.loadErr = nil
-	db.publishErr = errors.New("publish failed")
-	if err := Refresh(t.Context(), db, now); err != db.publishErr {
-		t.Fatal("publish error lost", err)
-	}
-	at := now.UTC().Truncate(time.Millisecond)
-	page := db.pages[""][0]
-	if db.cutoff != at || db.version != at || page.At != at || page.Points[0].Name != "warsaw" {
-		t.Fatal("inconsistent snapshot", db)
 	}
 }

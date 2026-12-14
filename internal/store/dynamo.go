@@ -51,8 +51,8 @@ func load[T any](ctx context.Context, s *Store, k key, decode func(item) (T, err
 	return &value, nil
 }
 
-func (s *Store) Record(ctx context.Context, r weather.Reading) error {
-	return s.save(ctx, measurement{r})
+func (s *Store) Record(ctx context.Context, observation RawObservation) error {
+	return s.save(ctx, observation)
 }
 
 func (s *Store) Recent(ctx context.Context, at time.Time) ([]weather.Reading, error) {
@@ -113,7 +113,8 @@ func (s *Store) Publish(ctx context.Context, at time.Time, pages mapdata.Pages) 
 			if page.At.UnixMilli() != version {
 				return fmt.Errorf("map page timestamp does not match generation")
 			}
-			input, err := (mapPage{parent, i, page}).marshal()
+			stored := MapPage{Parent: parent, Number: i, Page: page}
+			input, err := stored.marshal()
 			if err != nil {
 				return err
 			}
@@ -130,15 +131,15 @@ func (s *Store) Publish(ctx context.Context, at time.Time, pages mapdata.Pages) 
 	}
 	// The manifest lists only complete generations. Never advertise orphaned
 	// pages from an interrupted batch as historical observations.
-	versions, err := s.versions(ctx, at.Add(-mapdata.History).UnixMilli())
+	versions, err := s.versions(ctx, at.Add(-mapdata.History))
 	if err != nil {
 		return err
 	}
-	versions = append(versions, version)
+	versions = append(versions, at)
 	if len(versions) > mapdata.MaxFrames {
 		versions = versions[len(versions)-mapdata.MaxFrames:]
 	}
-	return s.save(ctx, manifest{generation: version, frames: versions})
+	return s.save(ctx, MapManifest{Generation: at, Frames: versions})
 }
 
 func (s *Store) Read(ctx context.Context, parent string, n int, version int64) (*mapdata.Page, error) {
@@ -147,7 +148,7 @@ func (s *Store) Read(ctx context.Context, parent string, n int, version int64) (
 		if err != nil || current == nil {
 			return nil, err
 		}
-		version = current.generation
+		version = current.Generation.UnixMilli()
 	}
 	return load(ctx, s, pageKey(parent, n, version), pageBody.unmarshal)
 }

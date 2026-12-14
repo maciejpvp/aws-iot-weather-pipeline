@@ -11,11 +11,12 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"weatheriot/internal/api"
+	"weatheriot/internal/store"
 	"weatheriot/internal/weather"
 )
 
 type Recorder interface {
-	Record(context.Context, weather.Reading) error
+	Record(context.Context, store.RawObservation) error
 }
 
 // Handler enables the synthetic field only in the standalone, read-only demo.
@@ -63,12 +64,17 @@ func receiver(db Recorder) http.HandlerFunc {
 		var writes errgroup.Group
 		writes.SetLimit(8)
 		for _, data := range batch {
-			reading, err := weather.Decode(data, time.Now())
+			now := time.Now()
+			reading, err := weather.Decode(data)
+			if err == nil {
+				err = reading.ValidateAt(now)
+			}
 			if err != nil {
 				log.Printf("Ignoring reading: %v", err)
 				continue
 			}
-			writes.Go(func() error { return db.Record(r.Context(), reading) })
+			observation := store.RawObservation{Reading: reading}
+			writes.Go(func() error { return db.Record(r.Context(), observation) })
 		}
 		if err := writes.Wait(); err != nil {
 			log.Print(err)

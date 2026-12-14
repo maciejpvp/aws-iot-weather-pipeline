@@ -1,7 +1,6 @@
 package aggregate
 
 import (
-	"context"
 	"math"
 	"slices"
 	"strings"
@@ -135,19 +134,4 @@ func Build(at time.Time, readings []weather.Reading) mapdata.Pages {
 		pages[parent] = group.Pages(at)
 	}
 	return pages
-}
-
-type Store interface {
-	Recent(context.Context, time.Time) ([]weather.Reading, error)
-	Publish(context.Context, time.Time, mapdata.Pages) error
-}
-
-// Refresh uses one cutoff for both the measurement window and the published version.
-func Refresh(ctx context.Context, db Store, at time.Time) error {
-	at = at.UTC().Truncate(time.Millisecond)
-	readings, err := db.Recent(ctx, at)
-	if err != nil {
-		return err
-	}
-	return db.Publish(ctx, at, Build(at, readings))
 }

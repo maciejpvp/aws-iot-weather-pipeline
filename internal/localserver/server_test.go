@@ -11,12 +11,13 @@ import (
 	"time"
 
 	"weatheriot/internal/mapdata"
+	"weatheriot/internal/store"
 	"weatheriot/internal/weather"
 )
 
 type testStore struct{ recorded string }
 
-func (s *testStore) Record(_ context.Context, r weather.Reading) error {
+func (s *testStore) Record(_ context.Context, r store.RawObservation) error {
 	s.recorded = r.ID
 	return nil
 }

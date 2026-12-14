@@ -36,21 +36,29 @@ func TestEmulator(t *testing.T) {
 	for i := range 60 {
 		r := weather.Reading{Station: weather.Station{ID: fmt.Sprintf("pl-%03d", i), City: "warsaw", District: "Śródmieście", Street: "Hoża"}, Timestamp: now, EventID: "x", Temperature: 19}
 		for range 2 {
-			if err := db.Record(ctx, r); err != nil {
+			if err := db.Record(ctx, RawObservation{Reading: r}); err != nil {
 				t.Fatal(err)
 			}
 		}
 		r.Timestamp = now.Add(-2 * time.Minute)
 		r.Temperature = 18
-		if err := db.Record(ctx, r); err != nil {
+		if err := db.Record(ctx, RawObservation{Reading: r}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, at := range []time.Time{now.Add(-time.Minute), now} {
-		if err := aggregate.Refresh(ctx, db, at); err != nil {
+	refresh := func(at time.Time) {
+		t.Helper()
+		readings, err := db.Recent(ctx, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pages := aggregate.Build(at, readings)
+		if err := db.Publish(ctx, at, pages); err != nil {
 			t.Fatal(err)
 		}
 	}
+	refresh(now.Add(-time.Minute))
+	refresh(now)
 	if err := db.Publish(ctx, now.Add(-time.Minute), nil); err == nil {
 		t.Fatal("older generation replaced the manifest")
 	}
@@ -62,9 +70,7 @@ func TestEmulator(t *testing.T) {
 	if err != nil || len(updates) != 1 || len(updates[0].Points) != 10 {
 		t.Fatal(err, updates)
 	}
-	if err := aggregate.Refresh(ctx, db, time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	refresh(time.Now().UTC().Truncate(time.Millisecond))
 	page, err := db.Read(ctx, "", 0, 0)
 	if err != nil || page == nil || len(page.Points) != 1 || page.Points[0].Current.Count != 60 || page.Points[0].Current.Temperature != 19 {
 		t.Fatal(err, page)

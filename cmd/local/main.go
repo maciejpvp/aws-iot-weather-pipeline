@@ -31,8 +31,14 @@ func main() {
 		}
 		db := bootstrap.OpenStore()
 		handler = localserver.Handler(db, db, files)
-		refresh = func(ctx context.Context, at time.Time) error {
-			return aggregate.Refresh(ctx, db, at)
+		refresh = func(ctx context.Context, now time.Time) error {
+			at := now.UTC().Truncate(time.Millisecond)
+			readings, err := db.Recent(ctx, at)
+			if err != nil {
+				return err
+			}
+			pages := aggregate.Build(at, readings)
+			return db.Publish(ctx, at, pages)
 		}
 	} else {
 		sites, err := simulate.Europe(*count)
