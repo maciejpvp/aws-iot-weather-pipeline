@@ -6,42 +6,51 @@ import (
 	"testing"
 	"time"
 
-	"weatheriot/internal/weather"
+	"weatheriot/internal/mapdata"
 )
 
 type recorder struct {
-	after           int64
-	calls           int
-	parent, version string
-	n               int
+	after   int64
+	calls   int
+	parent  string
+	version int64
+	n       int
+	page    *mapdata.Page
 }
 
-func (r *recorder) Read(_ context.Context, parent string, n int, version string) ([]byte, error) {
+func (r *recorder) Read(_ context.Context, parent string, n int, version int64) (*mapdata.Page, error) {
 	r.calls++
 	r.parent = parent
 	r.version = version
 	r.n = n
-	return []byte("{}"), nil
+	return r.page, nil
 }
+
 func TestReadOnlySelectedPage(t *testing.T) {
-	db := &recorder{}
+	db := &recorder{page: &mapdata.Page{Points: []mapdata.Point{}}}
 	for _, q := range []map[string]string{{"parent": "a/b/c/d"}, {"parent": "a//b"}, {"parent": "a#b"}, {"page": "-1"}, {"page": "10001"}, {"version": "bad"}} {
 		if status, _ := Map(context.Background(), db, q); status != 400 || db.calls != 0 {
 			t.Fatal(q)
 		}
 	}
-	version := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	version := time.Now().UnixMilli()
 	parent := "warsaw/Śródmieście/Nowy Świat"
-	status, _ := Map(context.Background(), db, map[string]string{"parent": parent, "page": "1", "version": version})
-	if status != 200 || db.calls != 1 || db.parent != parent || db.n != 1 || db.version != version {
+	status, body := Map(context.Background(), db, map[string]string{"parent": parent, "page": "1", "version": strconv.FormatInt(version, 10)})
+	if status != 200 || body != `{"at":"0001-01-01T00:00:00Z","points":[]}` || db.calls != 1 || db.parent != parent || db.n != 1 || db.version != version {
 		t.Fatal(status, db)
 	}
 }
 
-func (r *recorder) History(_ context.Context, parent string, n int, after int64) ([]weather.Page, error) {
+func (r *recorder) History(_ context.Context, parent string, n int, after int64) ([]mapdata.Page, error) {
 	r.parent, r.n, r.after = parent, n, after
 	r.calls++
-	return []weather.Page{}, nil
+	return []mapdata.Page{}, nil
+}
+
+func TestMissingPage(t *testing.T) {
+	if status, body := Map(t.Context(), &recorder{}, nil); status != 404 || body != `{"error":"no data"}` {
+		t.Fatal(status, body)
+	}
 }
 
 func TestHistoryCursor(t *testing.T) {

@@ -25,7 +25,7 @@ def build():
         binary = Path(tmp) / "bootstrap"
         for name in ("api", "ingest", "aggregate"):
             subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-tags", "lambda.norpc",
-                            "-ldflags=-s -w", "-o", binary, f"./cmd/{name}"],
+                            "-ldflags=-s -w", "-o", binary, f"./cmd/lambda/{name}"],
                            cwd=ROOT, env=env, check=True)
             with ZipFile(OUT / f"{name}.zip", "w") as archive:
                 add(archive, binary, "bootstrap", 0o755)

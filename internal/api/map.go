@@ -9,12 +9,14 @@ import (
 	"strings"
 	"time"
 
+	"weatheriot/internal/mapdata"
 	"weatheriot/internal/weather"
 )
 
 type Reader interface {
-	History(ctx context.Context, parent string, n int, after int64) ([]weather.Page, error)
-	Read(ctx context.Context, parent string, n int, version string) ([]byte, error)
+	History(ctx context.Context, parent string, n int, after int64) ([]mapdata.Page, error)
+	// Read selects the latest generation when version is zero and returns nil for a missing page.
+	Read(ctx context.Context, parent string, n int, version int64) (*mapdata.Page, error)
 }
 
 func Map(ctx context.Context, db Reader, query map[string]string) (int, string) {
@@ -34,7 +36,7 @@ func Map(ctx context.Context, db Reader, query map[string]string) (int, string) 
 		}
 	}
 	n := 0
-	version := query["version"]
+	rawVersion := query["version"]
 	if query["page"] != "" {
 		page, err := strconv.Atoi(query["page"])
 		if err != nil || page < 0 || page > 10000 {
@@ -43,7 +45,7 @@ func Map(ctx context.Context, db Reader, query map[string]string) (int, string) 
 		n = page
 	}
 	if query["history"] != "" || query["after"] != "" {
-		if query["history"] != "1" || version != "" {
+		if query["history"] != "1" || rawVersion != "" {
 			return 400, `{"error":"invalid history request"}`
 		}
 		var after int64
@@ -54,31 +56,37 @@ func Map(ctx context.Context, db Reader, query map[string]string) (int, string) 
 			}
 			after = ms
 		}
-		frames, err := db.History(ctx, parent, n, max(after, time.Now().Add(-weather.History).UnixMilli()))
+		frames, err := db.History(ctx, parent, n, max(after, time.Now().Add(-mapdata.History).UnixMilli()))
 		if err != nil {
 			log.Printf("read timeline: %v", err)
 			return 503, `{"error":"unavailable"}`
 		}
-		body, err := json.Marshal(frames)
-		if err != nil {
-			return 500, `{"error":"invalid snapshot"}`
-		}
-		return 200, string(body)
+		return snapshot(frames)
 	}
-	if version != "" {
-		ms, err := strconv.ParseInt(version, 10, 64)
+	var version int64
+	if rawVersion != "" {
+		ms, err := strconv.ParseInt(rawVersion, 10, 64)
 		age := time.Since(time.UnixMilli(ms))
-		if err != nil || len(version) != 13 || age < -time.Minute || age >= weather.History {
+		if err != nil || len(rawVersion) != 13 || age < -time.Minute || age >= mapdata.History {
 			return 400, `{"error":"invalid version"}`
 		}
+		version = ms
 	}
-	data, err := db.Read(ctx, parent, n, version)
+	page, err := db.Read(ctx, parent, n, version)
 	if err != nil {
 		log.Printf("read map: %v", err)
 		return http.StatusServiceUnavailable, `{"error":"unavailable"}`
 	}
-	if len(data) == 0 {
+	if page == nil {
 		return 404, `{"error":"no data"}`
 	}
-	return 200, string(data)
+	return snapshot(page)
+}
+
+func snapshot(value any) (int, string) {
+	body, err := json.Marshal(value)
+	if err != nil {
+		return 500, `{"error":"invalid snapshot"}`
+	}
+	return 200, string(body)
 }

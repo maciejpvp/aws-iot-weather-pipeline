@@ -16,7 +16,7 @@ AD AL AM AT AX AZ BA BE BG BY CH CY CZ DE DK EE ES FI FO FR GB GE GG GI GR
 HR HU IE IM IS IT JE KZ LI LT LU LV MC MD ME MK MT NL NO PT RO RS RU SE SI SJ
 SK SM TR UA VA XK
 """.split())
-OUT = Path(__file__).resolve().parents[1] / "cmd/weather-sim/simulate/europe.csv"
+OUT = Path(__file__).resolve().parents[1] / "internal/simulate/europe.csv"
 
 
 def candidates(source):

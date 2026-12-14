@@ -5,11 +5,6 @@ import (
 	"math"
 )
 
-var Cities = [...]string{
-	"warsaw", "gdansk", "krakow", "wroclaw", "poznan", "lodz", "szczecin", "lublin", "bialystok",
-	"katowice", "rzeszow", "torun", "kielce", "olsztyn", "opole", "zielona-gora", "koszalin", "legnica",
-}
-
 // Urban preserves unique device IDs but redistributes sensors around city
 // centres. Addresses and offsets are illustrative, not geocoded locations.
 func Urban(count int) ([]Site, error) {
@@ -26,10 +21,15 @@ func Urban(count int) ([]Site, error) {
 			centres[site.City] = site
 		}
 	}
+	cities := [...]string{
+		"warsaw", "gdansk", "krakow", "wroclaw", "poznan", "lodz", "szczecin", "lublin", "bialystok",
+		"katowice", "rzeszow", "torun", "kielce", "olsztyn", "opole", "zielona-gora", "koszalin", "legnica",
+	}
+
 	streets := []string{"Lipowa", "Polna", "Ogrodowa", "Słoneczna", "Krótka", "Leśna"}
 	for i := range sites[:count] {
 		site := &sites[i]
-		city := Cities[i%len(Cities)]
+		city := cities[i%len(cities)]
 		centre, ok := centres[city]
 		if !ok {
 			return nil, fmt.Errorf("missing city centre %q", city)
@@ -43,7 +43,7 @@ func Urban(count int) ([]Site, error) {
 		case "gdansk":
 			districts = []string{"Śródmieście", "Wrzeszcz", "Stogi", "Orunia", "Siedlce", "Oliwa"}
 		}
-		n := i / len(Cities)
+		n := i / len(cities)
 		d, street := n%len(districts), n/len(districts)%len(streets)
 		site.District, site.Street = districts[d], streets[street]
 		if site.City == "warsaw" && d == 0 {

@@ -1,6 +1,7 @@
 package simulate
 
 import (
+	"crypto/rand"
 	_ "embed"
 	"encoding/csv"
 	"fmt"
@@ -9,14 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"weatheriot/cmd/weather-sim/device"
+	"weatheriot/internal/weather"
 )
 
 //go:embed poland.csv
 var poland string
 
 type Site struct {
-	device.Station
+	weather.Station
 	elevation, bias float64
 }
 
@@ -56,7 +57,7 @@ func tenth(x float64) float64 { return math.Round(x*10) / 10 }
 // Reading evaluates a continuous weather field. Nearby sensors share the same
 // moving pressure systems, with small differences in exposure and calibration.
 // All phases depend on event time so replay and live simulation agree.
-func (s Site) Reading(now time.Time) device.Reading {
+func (s Site) Reading(now time.Time) weather.Reading {
 	now = now.UTC().Truncate(time.Millisecond)
 	lat, lon := s.Latitude, s.Longitude
 	hour := float64(now.UnixMilli()) / 3600000
@@ -83,7 +84,7 @@ func (s Site) Reading(now time.Time) device.Reading {
 	direction := 90 + 64*math.Sin(system) + 22*math.Cos(band) + 8*gust + 6*s.bias
 	// Moisture and frontal lift produce intermittent precipitation.
 	rain := tenth(12 * math.Pow(max(0, (humidity-66)/32), 2) * (.25 + .75*(1-front*front)))
-	return device.Reading{
+	return weather.Reading{
 		Rain:    &rain,
 		Station: s.Station, Timestamp: now, EventID: fmt.Sprintf("%s-%d", s.ID, now.UnixMilli()),
 		Temperature: tenth(temperature), Humidity: tenth(max(15, min(100, humidity))), Pressure: tenth(pressure),
@@ -91,8 +92,18 @@ func (s Site) Reading(now time.Time) device.Reading {
 	}
 }
 
-func Run(sites []Site, interval time.Duration, publish func([]device.Reading) error) error {
-	readings := make([]device.Reading, len(sites))
+func Manual(station weather.Station, temperature, windDirection, rain float64) weather.Reading {
+	return weather.Reading{
+		Station:     station,
+		Timestamp:   time.Now().UTC().Truncate(time.Millisecond),
+		EventID:     rand.Text(),
+		Temperature: temperature,
+		Humidity:    48, Pressure: 1013.2, WindSpeed: 12.5, WindDirection: windDirection, Rain: &rain,
+	}
+}
+
+func Run(sites []Site, interval time.Duration, publish func([]weather.Reading) error) error {
+	readings := make([]weather.Reading, len(sites))
 	for {
 		start := time.Now()
 		for i, s := range sites {

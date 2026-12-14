@@ -1,4 +1,4 @@
-package main
+package localserver
 
 import (
 	"encoding/json"
@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"weatheriot/internal/weather"
+	"weatheriot/internal/mapdata"
 )
 
 // The standalone demo supplies a coarse global background, independent of IoT
@@ -37,7 +37,7 @@ func serveField(w http.ResponseWriter, r *http.Request) {
 	y, ey := strconv.Atoi(q.Get("y"))
 	at, et := strconv.ParseInt(q.Get("at"), 10, 64)
 	age := time.Since(time.UnixMilli(at))
-	if ez != nil || ex != nil || ey != nil || et != nil || z < 0 || z > 19 || x < 0 || y < 0 || x >= 1<<z || y >= 1<<z || age < -time.Minute || age > weather.History+time.Minute {
+	if ez != nil || ex != nil || ey != nil || et != nil || z < 0 || z > 19 || x < 0 || y < 0 || x >= 1<<z || y >= 1<<z || age < -time.Minute || age > mapdata.History+time.Minute {
 		http.Error(w, "invalid weather tile", 400)
 		return
 	}

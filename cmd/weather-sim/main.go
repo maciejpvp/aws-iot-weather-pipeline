@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -9,9 +8,9 @@ import (
 	"os"
 	"time"
 
-	mqtt "github.com/eclipse/paho.mqtt.golang"
-	"weatheriot/cmd/weather-sim/device"
-	"weatheriot/cmd/weather-sim/simulate"
+	"weatheriot/internal/device"
+	"weatheriot/internal/simulate"
+	"weatheriot/internal/weather"
 )
 
 func main() {
@@ -21,7 +20,7 @@ func main() {
 }
 
 func run() error {
-	var station device.Station
+	var station weather.Station
 	flag.StringVar(&station.Country, "country", "", "optional two-letter uppercase country code")
 	flag.StringVar(&station.City, "city", "warsaw", "city slug")
 	flag.StringVar(&station.ID, "station", "warsaw-001", "MQTT client ID")
@@ -94,42 +93,36 @@ func run() error {
 			sites = []simulate.Site{{Station: station}}
 		}
 	}
-	var client mqtt.Client
-
+	publish := printJSON
 	if *endpoint != "" {
-		var err error
-		client, err = device.Connect(*endpoint, *cert, *key, *ca, clientID)
+		client, err := device.Connect(*endpoint, *cert, *key, *ca, clientID)
 		if err != nil {
 			return err
 		}
 		defer client.Disconnect(250)
-	}
-	publish := func(readings []device.Reading) error {
-		if client != nil {
+		publish = func(readings []weather.Reading) error {
 			if err := device.Publish(client, readings); err != nil {
 				return err
 			}
-			if sites != nil {
-				log.Printf("MQTT acknowledged %d stations", len(readings))
-				return nil
+			if sites == nil {
+				return printJSON(readings)
 			}
+			log.Printf("MQTT acknowledged %d stations", len(readings))
+			return nil
 		}
-		encoder := json.NewEncoder(os.Stdout)
-		for _, r := range readings {
-			if err := encoder.Encode(r); err != nil {
-				return err
-			}
-		}
-		return nil
 	}
 	if sites != nil {
 		return simulate.Run(sites, period, publish)
 	}
-	return publish([]device.Reading{{
-		Station:     station,
-		Timestamp:   time.Now().UTC().Truncate(time.Millisecond),
-		EventID:     rand.Text(),
-		Temperature: *temperature,
-		Humidity:    48, Pressure: 1013.2, WindSpeed: 12.5, WindDirection: *wind, Rain: rain,
-	}})
+	return publish([]weather.Reading{simulate.Manual(station, *temperature, *wind, *rain)})
+}
+
+func printJSON(readings []weather.Reading) error {
+	encoder := json.NewEncoder(os.Stdout)
+	for _, r := range readings {
+		if err := encoder.Encode(r); err != nil {
+			return err
+		}
+	}
+	return nil
 }

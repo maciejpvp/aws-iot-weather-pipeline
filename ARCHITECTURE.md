@@ -53,7 +53,15 @@ Use UTC RFC 3339 event time and reuse the event ID, timestamp and payload across
 
 The optional `country` field uses a two-letter uppercase code. It adds a country group above cities. A leading `@` in the map key separates these groups from legacy city slugs. Readings without this field retain their original city-first paths.
 
+## Go packages
+
+The [Lambda entry points](cmd/lambda/), [local server command](cmd/local/) and [simulator command](cmd/weather-sim/) wire their dependencies at startup. [Bootstrap](internal/bootstrap/) creates the DynamoDB client and passes it and the table name to [store](internal/store/).
+
+[Weather](internal/weather/) defines and validates measurements. [Aggregate](internal/aggregate/) loads fresh measurements and publishes [map pages](internal/mapdata/) through its own storage interface. The [Lambda routes](cmd/lambda/api/routes.go) and [local HTTP server](internal/localserver/) share [map queries](internal/api/map.go), which accept either DynamoDB or the [demo timeline](internal/demo/) as a reader. The demo and the simulator use the same [weather model](internal/simulate/). Only the simulator command connects it to the [MQTT publisher](internal/device/).
+
 ## Map storage and computation
+
+Callers pass a `weather.Reading` to `Store.Record` and a complete `mapdata.Pages` snapshot to `Store.Publish`. `Store.Read` returns a typed page or nil when absent. A version of zero selects the latest published generation. Only the [DynamoDB records](internal/store/records.go) define key formats, JSON fields, expiry times and the conditional update of the manifest.
 
 | DynamoDB partition key | Sort key | Body | TTL target |
 |---|---|---|---|
@@ -65,8 +73,8 @@ The optional `country` field uses a two-letter uppercase code. It adds a country
 | `MAP#@PL/warsaw/Śródmieście/Marszałkowska` | generation + page index | Stations | Generation + 61 min |
 | `MAP#latest` | `current` | Latest generation and ordered list of committed timestamps | Generation + 61 min |
 
-1. [Ingest](cmd/ingest/) validates a projected message, hashes the station ID across 16 partitions and writes an idempotent key. The map accepts events up to five minutes old and one minute ahead. The archive can retain late events.
-2. [Aggregate](internal/weather/aggregate.go) runs each minute. It queries each shard by sort-key range and follows DynamoDB continuation keys. It selects the latest event for each station in `(T−5min, T]`. This freshness limit does not determine the timeline duration. Future samples wait until their event time. The larger event ID breaks timestamp ties. Different reporting rates never give a station extra weight.
+1. [Ingest](cmd/lambda/ingest/) validates a projected message, hashes the station ID across 16 partitions and writes an idempotent key. The map accepts events up to five minutes old and one minute ahead. The archive can retain late events.
+2. [Aggregate](internal/aggregate/aggregate.go) runs each minute. It queries each shard by sort-key range and follows DynamoDB continuation keys. It selects the latest event for each station in `(T−5min, T]`. This freshness limit does not determine the timeline duration. Future samples wait until their event time. The larger event ID breaks timestamp ties. Different reporting rates never give a station extra weight.
 3. At each level, compute count, centroid, geographic bounds, latest event time, mean/min/max temperature, mean humidity, pressure and wind speed. Average precipitation across reporting gauges only, including dry readings. Expose `rain: null` and `gauges: 0` when no gauge reports. Average east and north wind components separately using speed times sine and cosine of the bearing. Opposing winds may cancel even when mean scalar speed is high. Only fresh stations contribute to a snapshot. Older snapshots remain available until the history expires. Different station coverage across frames may influence the temperature change.
 4. [Storage](internal/store/dynamo.go) writes sorted pages of up to 50 points (64 for the country overview) using batches of up to 25 items. Retry unprocessed writes before conditionally advancing the generation pointer. Only complete generations enter the timeline. The manifest tracks the latest 60 snapshots within one hour. TTL includes a one-minute grace period. The API reads strongly consistent items. TTL performs asynchronous housekeeping. Explicit time windows control membership even if expired raw items still exist.
 
@@ -90,7 +98,7 @@ The [map camera](web/src/camera.ts) zooms continuously around the pointer or pin
 
 The [deck.gl overlay](web/src/Map.tsx) uses BitmapLayer for [inverse-distance interpolation](web/src/field.ts), TripsLayer for downwind trails and ScatterplotLayer with TextLayer for pickable measurements. Trail geometry follows the vector field. The animation clock advances independently of the timeline. Temperature colors use a global scale at low zoom and a local scale spanning the selected history near sensors. Changes compare each point with its first frame in the selected window. Missing baseline measurements give no delta. Sensor influence tapers with distance. In AWS and relay mode the weather overlay remains transparent beyond sensor coverage.
 
-The standalone server advertises `globalModel` in its configuration. Only this mode supports `GET /api/field?z=4&x=8&y=5&at=<epoch-ms>`. The [Go model](cmd/local/field.go) returns a synthetic Web Mercator grid for the requested minute. Cells are row-major tuples of temperature, east and north wind components and precipitation. Adjacent grids include shared edge samples. The [browser](web/src/tiles.ts) requests visible tiles at one zoom below the integer map zoom, wraps longitude, cancels obsolete loads and caches up to 180,000 samples keyed by tile and time. The change layer also requests the first frame of the selected interval. No additional AWS services are required.
+The standalone server advertises `globalModel` in its configuration. Only this mode supports `GET /api/field?z=4&x=8&y=5&at=<epoch-ms>`. The [Go model](internal/localserver/field.go) returns a synthetic Web Mercator grid for the requested minute. Cells are row-major tuples of temperature, east and north wind components and precipitation. Adjacent grids include shared edge samples. The [browser](web/src/tiles.ts) requests visible tiles at one zoom below the integer map zoom, wraps longitude, cancels obsolete loads and caches up to 180,000 samples keyed by tile and time. The change layer also requests the first frame of the selected interval. No additional AWS services are required.
 
 The [alignment heuristic](web/src/weather.ts) uses a minimum 0.5°C difference between cities, at least 0.3°C warming in the cooler one, and a resultant wind of at least 15 km/h at the warmer one within 15° of the destination bearing. Among matches involving the selected city it chooses the strongest downwind component. These are display defaults. Inferring air-mass travel would require additional spatial and temporal evidence.
 

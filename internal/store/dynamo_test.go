@@ -1,15 +1,17 @@
 package store
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"weatheriot/cmd/weather-sim/simulate"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+
+	"weatheriot/internal/aggregate"
+	"weatheriot/internal/simulate"
 	"weatheriot/internal/weather"
 )
 
@@ -21,8 +23,15 @@ func TestEmulator(t *testing.T) {
 	if !strings.HasPrefix(os.Getenv("AWS_ENDPOINT_URL"), "https://127.0.0.1:") || os.Getenv("TABLE") != "weather-local-map" {
 		t.Fatal("expected isolated emulator")
 	}
-	db := Open()
-	ctx := context.Background()
+	ctx := t.Context()
+	cfg, err := config.LoadDefaultConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := New(dynamodb.NewFromConfig(cfg), os.Getenv("TABLE"))
+	if page, err := db.Read(ctx, "", 0, 0); err != nil || page != nil {
+		t.Fatal("expected empty table", page, err)
+	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	for i := range 60 {
 		r := weather.Reading{Station: weather.Station{ID: fmt.Sprintf("pl-%03d", i), City: "warsaw", District: "Śródmieście", Street: "Hoża"}, Timestamp: now, EventID: "x", Temperature: 19}
@@ -38,13 +47,12 @@ func TestEmulator(t *testing.T) {
 		}
 	}
 	for _, at := range []time.Time{now.Add(-time.Minute), now} {
-		rows, err := db.Recent(ctx, at)
-		if err != nil {
+		if err := aggregate.Refresh(ctx, db, at); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Publish(ctx, at, weather.Aggregate(at, rows)); err != nil {
-			t.Fatal(err)
-		}
+	}
+	if err := db.Publish(ctx, now.Add(-time.Minute), nil); err == nil {
+		t.Fatal("older generation replaced the manifest")
 	}
 	history, err := db.History(ctx, "warsaw", 0, 0)
 	if err != nil || len(history) != 2 || history[0].Points[0].Current.Temperature != 18 || history[1].Points[0].Current.Temperature != 19 {
@@ -54,26 +62,16 @@ func TestEmulator(t *testing.T) {
 	if err != nil || len(updates) != 1 || len(updates[0].Points) != 10 {
 		t.Fatal(err, updates)
 	}
-	if err := db.Refresh(ctx); err != nil {
+	if err := aggregate.Refresh(ctx, db, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	data, err := db.Read(ctx, "", 0, "")
-	if err != nil {
-		t.Fatal(err)
+	page, err := db.Read(ctx, "", 0, 0)
+	if err != nil || page == nil || len(page.Points) != 1 || page.Points[0].Current.Count != 60 || page.Points[0].Current.Temperature != 19 {
+		t.Fatal(err, page)
 	}
-	var page weather.Page
-	if err := json.Unmarshal(data, &page); err != nil {
-		t.Fatal(err)
-	}
-	if len(page.Points) != 1 || page.Points[0].Current.Count != 60 || page.Points[0].Current.Temperature != 19 {
-		t.Fatal(string(data))
-	}
-	data, err = db.Read(ctx, "warsaw/Śródmieście/Hoża", 1, stamp(page.At))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(data, &page); err != nil || len(page.Points) != 10 || page.Points[0].Name != "pl-050" {
-		t.Fatal(err, string(data))
+	page, err = db.Read(ctx, "warsaw/Śródmieście/Hoża", 1, page.At.UnixMilli())
+	if err != nil || page == nil || len(page.Points) != 10 || page.Points[0].Name != "pl-050" {
+		t.Fatal(err, page)
 	}
 
 	// Publish the full European fixture and fetch a single street through
@@ -87,7 +85,7 @@ func TestEmulator(t *testing.T) {
 	for i, site := range sites {
 		readings[i] = site.Reading(at)
 	}
-	if err := db.Publish(ctx, at, weather.Aggregate(at, readings)); err != nil {
+	if err := db.Publish(ctx, at, aggregate.Build(at, readings)); err != nil {
 		t.Fatal(err)
 	}
 	for _, parent := range []string{"", "@DE/berlin/Sektor 1/Ulica 1"} {

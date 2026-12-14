@@ -15,9 +15,6 @@ import (
 	"weatheriot/internal/weather"
 )
 
-type Station = weather.Station
-type Reading = weather.Reading
-
 func wait(token mqtt.Token) error {
 	if !token.WaitTimeout(10 * time.Second) {
 		return fmt.Errorf("MQTT timeout")
@@ -54,8 +51,12 @@ func Connect(endpoint, cert, key, ca, clientID string) (mqtt.Client, error) {
 	return client, nil
 }
 
+type Publisher interface {
+	Publish(topic string, qos byte, retained bool, payload any) mqtt.Token
+}
+
 // Publish bounds the number of unacknowledged QoS 1 messages.
-func Publish(client mqtt.Client, readings []Reading) error {
+func Publish(client Publisher, readings []weather.Reading) error {
 	for batch := range slices.Chunk(readings, 100) {
 		var pending []mqtt.Token
 		for _, r := range batch {

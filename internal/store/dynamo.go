@@ -3,59 +3,56 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"hash/fnv"
-	"os"
-	"strconv"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
+	"weatheriot/internal/mapdata"
 	"weatheriot/internal/weather"
 )
-
-const shards = 16
 
 type Store struct {
 	db    *dynamodb.Client
 	table *string
 }
 
-func Open() *Store {
-	cfg, err := config.LoadDefaultConfig(context.Background())
-	if err != nil {
-		panic(err)
-	}
-	return &Store{dynamodb.NewFromConfig(cfg), aws.String(os.Getenv("TABLE"))}
+func New(db *dynamodb.Client, table string) *Store {
+	return &Store{db: db, table: aws.String(table)}
 }
 
-type item = map[string]types.AttributeValue
-
-func str(v string) types.AttributeValue { return &types.AttributeValueMemberS{Value: v} }
-func key(pk, sk string) item            { return item{"pk": str(pk), "sk": str(sk)} }
-func expires(t time.Time) types.AttributeValue {
-	return &types.AttributeValueMemberN{Value: strconv.FormatInt(t.Unix(), 10)}
+type record interface {
+	marshal() (*dynamodb.PutItemInput, error)
 }
 
-func rawKey(shard uint32) string { return fmt.Sprintf("RAW#%02d", shard) }
-func stamp(t time.Time) string   { return fmt.Sprintf("%013d", t.UnixMilli()) }
-
-func (s *Store) Record(ctx context.Context, r weather.Reading) error {
-	h := fnv.New32a()
-	h.Write([]byte(r.ID))
-	row := key(rawKey(h.Sum32()%shards), stamp(r.Timestamp)+"#"+r.ID+"#"+r.EventID)
-	b, err := json.Marshal(r)
+func (s *Store) save(ctx context.Context, r record) error {
+	input, err := r.marshal()
 	if err != nil {
 		return err
 	}
-	row["body"] = str(string(b))
-	row["expires"] = expires(r.Timestamp.Add(30 * time.Minute))
-	_, err = s.db.PutItem(ctx, &dynamodb.PutItemInput{TableName: s.table, Item: row})
+	input.TableName = s.table
+	_, err = s.db.PutItem(ctx, input)
 	return err
+}
+
+func load[T any](ctx context.Context, s *Store, k key, decode func(item) (T, error)) (*T, error) {
+	result, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: s.table, Key: k.attributes(), ConsistentRead: aws.Bool(true),
+	})
+	if err != nil || len(result.Item) == 0 {
+		return nil, err
+	}
+	value, err := decode(result.Item)
+	if err != nil {
+		return nil, err
+	}
+	return &value, nil
+}
+
+func (s *Store) Record(ctx context.Context, r weather.Reading) error {
+	return s.save(ctx, measurement{r})
 }
 
 func (s *Store) Recent(ctx context.Context, at time.Time) ([]weather.Reading, error) {
@@ -65,9 +62,9 @@ func (s *Store) Recent(ctx context.Context, at time.Time) ([]weather.Reading, er
 			TableName: s.table, ConsistentRead: aws.Bool(true),
 			KeyConditionExpression: aws.String("pk = :shard AND sk BETWEEN :start AND :end"),
 			ExpressionAttributeValues: item{
-				":shard": str(rawKey(i)),
-				":start": str(stamp(at.Add(-weather.Freshness))),
-				":end":   str(stamp(at.Add(time.Millisecond))),
+				":shard": str(partition(i)),
+				":start": str(stamp(at.Add(-weather.Freshness).UnixMilli())),
+				":end":   str(stamp(at.Add(time.Millisecond).UnixMilli())),
 			},
 		}
 		pages := dynamodb.NewQueryPaginator(s.db, input)
@@ -77,12 +74,8 @@ func (s *Store) Recent(ctx context.Context, at time.Time) ([]weather.Reading, er
 				return nil, err
 			}
 			for _, row := range page.Items {
-				var r weather.Reading
-				body, ok := row["body"].(*types.AttributeValueMemberS)
-				if !ok {
-					return nil, fmt.Errorf("missing raw body")
-				}
-				if err := json.Unmarshal([]byte(body.Value), &r); err != nil {
+				r, err := readingBody.unmarshal(row)
+				if err != nil {
 					return nil, err
 				}
 				readings = append(readings, r)
@@ -92,15 +85,10 @@ func (s *Store) Recent(ctx context.Context, at time.Time) ([]weather.Reading, er
 	return readings, nil
 }
 
-func pageKey(version, parent string, page int) item {
-	return key("MAP#"+parent, version+"#"+strconv.Itoa(page))
-}
-
 // Publish writes a fresh generation before switching the pointer. A failed
 // batch leaves the previous complete generation available to readers.
-func (s *Store) Publish(ctx context.Context, at time.Time, pages weather.Pages) error {
-	version := stamp(at)
-	expiry := expires(at.Add(weather.History + time.Minute))
+func (s *Store) Publish(ctx context.Context, at time.Time, pages mapdata.Pages) error {
+	version := at.UnixMilli()
 	var batch []types.WriteRequest
 	flush := func() error {
 		for attempt := 0; len(batch) > 0; attempt++ {
@@ -122,14 +110,14 @@ func (s *Store) Publish(ctx context.Context, at time.Time, pages weather.Pages) 
 	}
 	for parent, group := range pages {
 		for i, page := range group {
-			data, err := json.Marshal(page)
+			if page.At.UnixMilli() != version {
+				return fmt.Errorf("map page timestamp does not match generation")
+			}
+			input, err := (mapPage{parent, i, page}).marshal()
 			if err != nil {
 				return err
 			}
-			row := pageKey(version, parent, i)
-			row["body"] = str(string(data))
-			row["expires"] = expiry
-			batch = append(batch, types.WriteRequest{PutRequest: &types.PutRequest{Item: row}})
+			batch = append(batch, types.WriteRequest{PutRequest: &types.PutRequest{Item: input.Item}})
 			if len(batch) == 25 {
 				if err := flush(); err != nil {
 					return err
@@ -142,58 +130,24 @@ func (s *Store) Publish(ctx context.Context, at time.Time, pages weather.Pages) 
 	}
 	// The manifest lists only complete generations. Never advertise orphaned
 	// pages from an interrupted batch as historical observations.
-	versions, err := s.versions(ctx, at.Add(-weather.History).UnixMilli())
+	versions, err := s.versions(ctx, at.Add(-mapdata.History).UnixMilli())
 	if err != nil {
 		return err
 	}
-	versions = append(versions, at.UnixMilli())
-	if len(versions) > weather.MaxFrames {
-		versions = versions[len(versions)-weather.MaxFrames:]
+	versions = append(versions, version)
+	if len(versions) > mapdata.MaxFrames {
+		versions = versions[len(versions)-mapdata.MaxFrames:]
 	}
-	manifest, err := json.Marshal(versions)
-	if err != nil {
-		return err
-	}
-	pointer := key("MAP#latest", "current")
-	pointer["generation"] = str(version)
-	pointer["frames"] = str(string(manifest))
-	pointer["expires"] = expiry
-	_, err = s.db.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName: s.table, Item: pointer,
-		ConditionExpression:       aws.String("attribute_not_exists(pk) OR generation < :next"),
-		ExpressionAttributeValues: item{":next": str(version)},
-	})
-	return err
+	return s.save(ctx, manifest{generation: version, frames: versions})
 }
 
-func (s *Store) Read(ctx context.Context, parent string, n int, version string) ([]byte, error) {
-	get := func(k item, field string) (string, error) {
-		result, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{TableName: s.table, Key: k, ConsistentRead: aws.Bool(true)})
-		if err != nil || result.Item == nil {
-			return "", err
-		}
-		value, ok := result.Item[field].(*types.AttributeValueMemberS)
-		if !ok {
-			return "", fmt.Errorf("missing map field %q", field)
-		}
-		return value.Value, nil
-	}
-	if version == "" {
-		var err error
-		version, err = get(key("MAP#latest", "current"), "generation")
-		if err != nil || version == "" {
+func (s *Store) Read(ctx context.Context, parent string, n int, version int64) (*mapdata.Page, error) {
+	if version == 0 {
+		current, err := load(ctx, s, manifestKey(), decodeManifest)
+		if err != nil || current == nil {
 			return nil, err
 		}
+		version = current.generation
 	}
-	body, err := get(pageKey(version, parent, n), "body")
-	return []byte(body), err
-}
-
-func (s *Store) Refresh(ctx context.Context) error {
-	at := time.Now().UTC().Truncate(time.Millisecond)
-	readings, err := s.Recent(ctx, at)
-	if err != nil {
-		return err
-	}
-	return s.Publish(ctx, at, weather.Aggregate(at, readings))
+	return load(ctx, s, pageKey(parent, n, version), pageBody.unmarshal)
 }

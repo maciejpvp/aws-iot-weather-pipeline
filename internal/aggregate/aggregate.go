@@ -1,51 +1,19 @@
-package weather
+package aggregate
 
 import (
+	"context"
 	"math"
 	"slices"
 	"strings"
 	"time"
+
+	"weatheriot/internal/mapdata"
+	"weatheriot/internal/weather"
 )
 
-// Freshness limits how long a station can contribute to one snapshot.
-// History is independent of the sensor reporting interval.
-const Freshness = 5 * time.Minute
-const History = time.Hour
-const MaxFrames = 60
-const PageSize = 50
+const pageSize = 50
 
-type Stats struct {
-	Bounds      [4]float64 `json:"bounds"` // west, south, east, north of contributing devices
-	Count       int        `json:"count"`
-	Latitude    float64    `json:"lat"`
-	Longitude   float64    `json:"lon"`
-	Temperature float64    `json:"temperature"`
-	Min         float64    `json:"min"`
-	Max         float64    `json:"max"`
-	Humidity    float64    `json:"humidity"`
-	Pressure    float64    `json:"pressure"`
-	Rain        *float64   `json:"rain"`
-	Gauges      int        `json:"gauges"`
-	WindSpeed   float64    `json:"windSpeed"`
-	East        float64    `json:"east"`
-	North       float64    `json:"north"`
-	Latest      time.Time  `json:"latest"`
-}
-
-type Point struct {
-	Name    string `json:"name"`
-	Current Stats  `json:"current"`
-}
-
-type Page struct {
-	At     time.Time `json:"at"`
-	Points []Point   `json:"points"`
-	Next   int       `json:"next,omitempty"`
-}
-
-type Pages map[string][]Page
-
-func (s *Stats) add(r Reading) {
+func add(s *mapdata.Stats, r weather.Reading) {
 	if s.Count == 0 {
 		s.Min, s.Max = r.Temperature, r.Temperature
 		s.Bounds = [4]float64{r.Longitude, r.Latitude, r.Longitude, r.Latitude}
@@ -82,7 +50,7 @@ func (s *Stats) add(r Reading) {
 
 // Walk visits the optional country and then the original four levels.
 // The @ prefix cannot collide with a city slug.
-func (s Station) Walk(visit func(parent, name string)) {
+func Walk(s weather.Station, visit func(parent, name string)) {
 	parent := ""
 	if s.Country != "" {
 		parent = "@" + s.Country
@@ -99,30 +67,35 @@ func (s Station) Walk(visit func(parent, name string)) {
 }
 
 // Group accumulates one geographic branch from one reading per station.
-type Group map[string]*Point
-
-func (g Group) Add(name string, r Reading) {
-	if g[name] == nil {
-		g[name] = &Point{Name: name}
-	}
-	g[name].Current.add(r)
+type Group struct {
+	points map[string]*mapdata.Point
 }
 
-func (g Group) Pages(at time.Time) []Page {
-	points := make([]Point, 0, len(g))
-	size := PageSize
-	for _, p := range g {
-		points = append(points, *p)
+func (g *Group) Add(name string, r weather.Reading) {
+	if g.points == nil {
+		g.points = make(map[string]*mapdata.Point)
+	}
+	if g.points[name] == nil {
+		g.points[name] = &mapdata.Point{Name: name}
+	}
+	add(&g.points[name].Current, r)
+}
+
+func (g Group) Pages(at time.Time) []mapdata.Page {
+	points := make([]mapdata.Point, 0, len(g.points))
+	size := pageSize
+	for _, p := range g.points {
+		points = append(points, p.Clone())
 		// Fit the European country overview into a single bounded page.
-		if CountryGroup(p.Name) {
+		if weather.CountryGroup(p.Name) {
 			size = 64
 		}
 	}
-	slices.SortFunc(points, func(a, b Point) int { return strings.Compare(a.Name, b.Name) })
-	var pages []Page
+	slices.SortFunc(points, func(a, b mapdata.Point) int { return strings.Compare(a.Name, b.Name) })
+	var pages []mapdata.Page
 	for {
 		end := min(len(points), size)
-		page := Page{At: at, Points: points[:end]}
+		page := mapdata.Page{At: at, Points: points[:end:end]}
 		if end < len(points) {
 			page.Next = len(pages) + 1
 		}
@@ -134,13 +107,13 @@ func (g Group) Pages(at time.Time) []Page {
 	}
 }
 
-// Aggregate builds a single timestamped snapshot. Each station contributes
+// Build creates a single timestamped snapshot. Each station contributes
 // its latest fresh sample exactly once, independent of the reporting cadence.
-func Aggregate(at time.Time, readings []Reading) Pages {
-	latest := make(map[string]Reading)
+func Build(at time.Time, readings []weather.Reading) mapdata.Pages {
+	latest := make(map[string]weather.Reading)
 	for _, r := range readings {
 		age := at.Sub(r.Timestamp)
-		if age < 0 || age >= Freshness {
+		if age < 0 || age >= weather.Freshness {
 			continue
 		}
 		old, ok := latest[r.ID]
@@ -148,18 +121,33 @@ func Aggregate(at time.Time, readings []Reading) Pages {
 			latest[r.ID] = r
 		}
 	}
-	groups := map[string]Group{"": {}}
+	groups := map[string]*Group{"": {}}
 	for _, r := range latest {
-		r.Walk(func(parent, name string) {
+		Walk(r.Station, func(parent, name string) {
 			if groups[parent] == nil {
-				groups[parent] = Group{}
+				groups[parent] = &Group{}
 			}
 			groups[parent].Add(name, r)
 		})
 	}
-	pages := Pages{}
+	pages := mapdata.Pages{}
 	for parent, group := range groups {
 		pages[parent] = group.Pages(at)
 	}
 	return pages
+}
+
+type Store interface {
+	Recent(context.Context, time.Time) ([]weather.Reading, error)
+	Publish(context.Context, time.Time, mapdata.Pages) error
+}
+
+// Refresh uses one cutoff for both the measurement window and the published version.
+func Refresh(ctx context.Context, db Store, at time.Time) error {
+	at = at.UTC().Truncate(time.Millisecond)
+	readings, err := db.Recent(ctx, at)
+	if err != nil {
+		return err
+	}
+	return db.Publish(ctx, at, Build(at, readings))
 }

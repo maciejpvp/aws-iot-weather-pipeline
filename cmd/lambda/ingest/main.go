@@ -3,10 +3,9 @@ package main
 import (
 	"github.com/aws/aws-lambda-go/lambda"
 
-	"weatheriot/internal/store"
+	"weatheriot/internal/bootstrap"
 )
 
 func main() {
-	db := store.Open()
-	lambda.Start(db.Refresh)
+	lambda.Start(ingest(bootstrap.OpenStore()))
 }

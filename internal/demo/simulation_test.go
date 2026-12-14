@@ -1,11 +1,13 @@
-package main
+package demo
 
 import (
 	"math"
 	"testing"
 	"time"
 
-	"weatheriot/cmd/weather-sim/simulate"
+	"weatheriot/internal/aggregate"
+	"weatheriot/internal/mapdata"
+	"weatheriot/internal/simulate"
 	"weatheriot/internal/weather"
 )
 
@@ -14,11 +16,11 @@ func TestTimeline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &simulation{sites: sites}
+	s := New(sites)
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	s.advance(now)
+	s.Advance(now)
 	frames, _ := s.History(t.Context(), "", 0, 0)
-	if len(frames) != weather.MaxFrames || len(frames[0].Points) != len(sites) {
+	if len(frames) != mapdata.MaxFrames || len(frames[0].Points) != len(sites) {
 		t.Fatal("missing initial history")
 	}
 	for _, frame := range frames {
@@ -29,9 +31,9 @@ func TestTimeline(t *testing.T) {
 			t.Fatal("demo diverged from MQTT")
 		}
 	}
-	s.advance(now.Add(2 * time.Minute))
+	s.Advance(now.Add(2 * time.Minute))
 	updates, _ := s.History(t.Context(), "", 0, now.UnixMilli())
-	if len(updates) != 2 || len(s.frames) != weather.MaxFrames || !updates[1].At.Equal(now.Add(2*time.Minute)) {
+	if len(updates) != 2 || len(s.frames) != mapdata.MaxFrames || !updates[1].At.Equal(now.Add(2*time.Minute)) {
 		t.Fatal("unexpected rolling history")
 	}
 }
@@ -46,7 +48,7 @@ func TestEuropeanHistoryMatchesPublishedPages(t *testing.T) {
 	for i, s := range sites {
 		rows[i] = s.Reading(at)
 	}
-	published := weather.Aggregate(at, rows)
+	published := aggregate.Build(at, rows)
 	if len(published[""]) != 1 || len(published[""][0].Points) != 58 {
 		t.Fatal("incomplete country overview")
 	}
@@ -56,8 +58,9 @@ func TestEuropeanHistoryMatchesPublishedPages(t *testing.T) {
 		}
 	}
 	t.Logf("%d geographic pages", len(published))
-	demo := &simulation{sites: sites, frames: []snapshot{{at: at.Add(-time.Minute)}}}
-	demo.advance(at)
+	demo := New(sites)
+	demo.frames = []snapshot{{at: at.Add(-time.Minute)}}
+	demo.Advance(at)
 	for _, path := range []string{"", "@PL", "@DE", "@DE/berlin", "@DE/berlin/Sektor 1", "@DE/berlin/Sektor 1/Ulica 1", "@PL/warsaw/Śródmieście/Marszałkowska"} {
 		frames, err := demo.History(t.Context(), path, 0, at.UnixMilli()-1)
 		if err != nil || len(frames) != 1 || len(frames[0].Points) == 0 {
@@ -73,5 +76,36 @@ func TestEuropeanHistoryMatchesPublishedPages(t *testing.T) {
 				t.Fatalf("inconsistent point %s/%s", path, p.Name)
 			}
 		}
+	}
+}
+
+func TestTimelineOwnsItsInputsAndCache(t *testing.T) {
+	sites, err := simulate.Urban(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timeline := New(sites)
+	at := time.Now().UTC().Truncate(time.Minute)
+	expected := sites[0].Reading(at)
+	sites[0].Latitude = 0
+	timeline.Advance(at)
+	latest := func() *mapdata.Point {
+		pages, err := timeline.History(t.Context(), "", 0, at.UnixMilli()-1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &pages[0].Points[0]
+	}
+	point := latest()
+	point.Name = "changed"
+	*point.Current.Rain = -1
+	page, err := timeline.Read(t.Context(), "", 0, at.UnixMilli())
+	if err != nil || page == nil {
+		t.Fatal("missing version", err)
+	}
+	*page.Points[0].Current.Rain = -2
+	got := latest()
+	if got.Name != expected.City || got.Current.Latitude != expected.Latitude || *got.Current.Rain != *expected.Rain {
+		t.Fatal("caller modified the cached overview", got)
 	}
 }

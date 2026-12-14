@@ -2,6 +2,8 @@
 
 An interactive world weather map with 15,000 simulated sensors in 304 cities across 58 countries and territories, including 3,000 sensors in Poland. The React and TypeScript dashboard uses MapLibre GL JS through react-map-gl, OpenFreeMap, deck.gl, Tailwind CSS and shadcn/ui. Go handles MQTT simulation, aggregation and the HTTP API. [Terraform](infra/) configures AWS. See [ARCHITECTURE.md](ARCHITECTURE.md) for the data model, assumptions and cost considerations.
 
+The [interactive Laytrace report](docs/infrastructure/laytrace.html) shows an offline Terraform plan generated from the AWS configuration with an empty state and example inputs. Download the HTML and open it in a browser. The plan does not reflect deployed AWS resources.
+
 ## Try the map without AWS
 
 Use Go 1.24+, Node 22.12+ and npm. From the repository root run

@@ -9,6 +9,9 @@ import (
 	"time"
 )
 
+// Freshness limits how long a station can contribute to one snapshot.
+const Freshness = 5 * time.Minute
+
 type Station struct {
 	Country   string  `json:"country,omitempty"`
 	ID        string  `json:"station_id"`
