@@ -1,0 +1,940 @@
+{
+  "version": 2,
+  "scenario": "Weather AWS dev | two example stations, one reading every 2 min, 30 days | viewer traffic unknown",
+  "workflows": [
+    {
+      "id": "publish-reading",
+      "label": "Publish a station reading",
+      "after": {
+        "runsPerUser": 43.2,
+        "frequencyEvidence": "Device traffic is independent of viewers. Monthly quantities use the two-station example inventory and the simulator's documented two-minute cadence. Use 1,000 in the Laytrace traffic control to preserve the fixed 43,200 runs/month; viewer count does not govern this workload.",
+        "steps": [
+          {
+            "id": "station",
+            "label": "Station publishes one MQTT message",
+            "meters": []
+          },
+          {
+            "id": "iot",
+            "label": "Match IoT rule",
+            "meters": [
+              {
+                "label": "Rules triggered",
+                "usage": "unpriced",
+                "quantity": 1,
+                "evidence": [
+                  "infra/routing.tf:9"
+                ]
+              },
+              {
+                "label": "Rule actions",
+                "usage": "unpriced",
+                "quantity": 2,
+                "evidence": [
+                  "infra/routing.tf:14"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "fdae81c9e24d86b5740967507c56f6a5ce9f745f28a7fef3b29c364fb30e5ff5"
+            }
+          },
+          {
+            "id": "ingest",
+            "label": "Validate and project the reading",
+            "meters": [
+              {
+                "label": "Lambda invocations",
+                "usage": "lambdaInvocations",
+                "quantity": 1,
+                "evidence": [
+                  "infra/map.tf:77"
+                ]
+              },
+              {
+                "label": "Billed duration (ms)",
+                "usage": "lambdaMs",
+                "quantity": null,
+                "evidence": [
+                  "cmd/lambda/ingest.py:69"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "df5bdbea232ecc14064bd20ad1cc6f6728c781af5e7fe16bd38238455ac82363"
+            }
+          },
+          {
+            "id": "observation",
+            "label": "Store observation",
+            "meters": [
+              {
+                "label": "Example reading writes (WRUs)",
+                "usage": "dynamoWriteUnits",
+                "quantity": 1,
+                "evidence": [
+                  "cmd/lambda/ingest.py:32",
+                  "cmd/lambda/storage.py:59",
+                  "cmd/weather-sim/main.go:120"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "7cf86f52f92d520fa8ee39284ffd1fdd13e56853a0ee25697ba494cdc04d0888"
+            }
+          },
+          {
+            "id": "firehose",
+            "label": "Buffer and convert to Parquet",
+            "meters": [
+              {
+                "label": "Firehose records",
+                "usage": "unpriced",
+                "quantity": 1,
+                "evidence": [
+                  "infra/routing.tf:20",
+                  "infra/firehose.tf:74"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "00af9052872631b5eebd5f4093db9abadd33cf63a848af26893b6da4bd756dcf"
+            }
+          },
+          {
+            "id": "glue",
+            "label": "Resolve the Glue schema",
+            "meters": [],
+            "resource": {
+              "id": "cbb6c410e14121579163a23abb53df7fc52c41a76481a9e023756470b479710c"
+            }
+          },
+          {
+            "id": "archive",
+            "label": "Deliver the Parquet object",
+            "meters": [
+              {
+                "label": "Share of a buffered S3 write",
+                "usage": "s3Put",
+                "quantity": null,
+                "evidence": [
+                  "infra/firehose.tf:59"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "3ae714941cb3e1e96b2ce8f0c9437a5342b36e9ea5f1cb108e45604f4dabc10e"
+            }
+          }
+        ],
+        "links": [
+          {
+            "from": "station",
+            "to": "iot",
+            "evidence": [
+              "internal/device/device.go:67",
+              "infra/iot.tf:6"
+            ]
+          },
+          {
+            "from": "iot",
+            "to": "ingest",
+            "evidence": [
+              "infra/routing.tf:14"
+            ]
+          },
+          {
+            "from": "ingest",
+            "to": "observation",
+            "evidence": [
+              "cmd/lambda/ingest.py:69"
+            ]
+          },
+          {
+            "from": "iot",
+            "to": "firehose",
+            "evidence": [
+              "infra/routing.tf:18"
+            ]
+          },
+          {
+            "from": "firehose",
+            "to": "glue",
+            "evidence": [
+              "infra/firehose.tf:87"
+            ]
+          },
+          {
+            "from": "firehose",
+            "to": "archive",
+            "evidence": [
+              "infra/firehose.tf:59"
+            ]
+          }
+        ],
+        "issues": [
+          "Billed Lambda duration, retry rates, delivery object count and retained Parquet size need telemetry."
+        ],
+        "findings": [
+          "Local simulated readings for warsaw-001 and gdansk-001 with country PL; encoded observations are 400 and 412 bytes. Eight generated pages use one WRU each; the 60-frame manifest is 963 bytes."
+        ]
+      }
+    },
+    {
+      "id": "publish-map",
+      "label": "Refresh the weather map",
+      "after": {
+        "runsPerUser": 43.2,
+        "frequencyEvidence": "EventBridge triggers once per minute independently of viewers. The shared monthly baseline is 43,200 scheduled refreshes in 30 days. Use 1,000 in the Laytrace traffic control to preserve the fixed 43,200 runs/month; viewer count does not govern this workload.",
+        "steps": [
+          {
+            "id": "timer",
+            "label": "Run scheduled refresh",
+            "meters": [],
+            "resource": {
+              "id": "f0f9188faefd9db3f40b81483fecd7ad95721302d9969a429f0b03a70e40b0c4"
+            }
+          },
+          {
+            "id": "aggregate",
+            "label": "Aggregate the latest fresh reading per station",
+            "meters": [
+              {
+                "label": "Lambda invocations",
+                "usage": "lambdaInvocations",
+                "quantity": 1,
+                "evidence": [
+                  "infra/map.tf:77"
+                ]
+              },
+              {
+                "label": "Billed duration (ms)",
+                "usage": "lambdaMs",
+                "quantity": null,
+                "evidence": [
+                  "cmd/lambda/aggregate.py:136"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "7af5915a1812f659c41957c46717305c86822cf2654de48645b3fe591d93a80d"
+            }
+          },
+          {
+            "id": "raw",
+            "label": "Read fresh observations from 16 shards",
+            "meters": [
+              {
+                "label": "Strongly consistent shard queries (RRUs)",
+                "usage": "dynamoReadUnits",
+                "quantity": 16,
+                "evidence": [
+                  "cmd/lambda/storage.py:13",
+                  "cmd/lambda/aggregate.py:24"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "7cf86f52f92d520fa8ee39284ffd1fdd13e56853a0ee25697ba494cdc04d0888"
+            }
+          },
+          {
+            "id": "manifest-read",
+            "label": "Read the manifest",
+            "meters": [
+              {
+                "label": "Strongly consistent manifest read (RRUs)",
+                "usage": "dynamoReadUnits",
+                "quantity": 1,
+                "evidence": [
+                  "cmd/lambda/storage.py:67",
+                  "cmd/lambda/aggregate.py:121"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "7cf86f52f92d520fa8ee39284ffd1fdd13e56853a0ee25697ba494cdc04d0888"
+            }
+          },
+          {
+            "id": "snapshot",
+            "label": "Publish pages and advance the manifest",
+            "meters": [
+              {
+                "label": "Example page writes and manifest (WRUs)",
+                "usage": "dynamoWriteUnits",
+                "quantity": 9,
+                "evidence": [
+                  "cmd/lambda/aggregate.py:91",
+                  "cmd/lambda/aggregate.py:112"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "7cf86f52f92d520fa8ee39284ffd1fdd13e56853a0ee25697ba494cdc04d0888"
+            }
+          }
+        ],
+        "links": [
+          {
+            "from": "timer",
+            "to": "aggregate",
+            "evidence": [
+              "infra/map.tf:99"
+            ]
+          },
+          {
+            "from": "aggregate",
+            "to": "raw",
+            "evidence": [
+              "cmd/lambda/aggregate.py:24",
+              "cmd/lambda/aggregate.py:136"
+            ]
+          },
+          {
+            "from": "aggregate",
+            "to": "manifest-read",
+            "evidence": [
+              "cmd/lambda/aggregate.py:121"
+            ]
+          },
+          {
+            "from": "aggregate",
+            "to": "snapshot",
+            "evidence": [
+              "cmd/lambda/aggregate.py:112"
+            ]
+          }
+        ],
+        "issues": [
+          "The two-station sample assumes fresh readings and successful refreshes. Runtime, failed work, storage pending DynamoDB TTL deletion and the real station distribution affect spend."
+        ],
+        "findings": [
+          "Local simulated readings for warsaw-001 and gdansk-001 with country PL; encoded observations are 400 and 412 bytes. Eight generated pages use one WRU each; the 60-frame manifest is 963 bytes."
+        ]
+      }
+    },
+    {
+      "id": "open-dashboard",
+      "label": "Open and sign in to the dashboard",
+      "after": {
+        "runsPerUser": null,
+        "frequencyEvidence": "Monthly navigations and Cognito sign-in mix are unknown. Each application initialization fetches its configuration.",
+        "steps": [
+          {
+            "id": "viewer",
+            "label": "Open the browser",
+            "meters": []
+          },
+          {
+            "id": "cdn",
+            "label": "Fetch the dashboard through CloudFront",
+            "meters": [
+              {
+                "label": "Viewer request count",
+                "usage": "unpriced",
+                "quantity": 1,
+                "evidence": [
+                  "infra/website.tf:104"
+                ]
+              },
+              {
+                "label": "Bytes delivered to the viewer",
+                "usage": "unpriced",
+                "quantity": null,
+                "evidence": [
+                  "infra/website.tf:104"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "56e4432701c80c5d4177631fa103b07a3b46efe78039c61c9c6c9302ccfb0d3a"
+            }
+          },
+          {
+            "id": "site",
+            "label": "Read assets from private S3 after cache misses",
+            "meters": [
+              {
+                "label": "Origin GETs",
+                "usage": "s3Get",
+                "quantity": null,
+                "evidence": [
+                  "infra/website.tf:93"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "3fdc06ac42f03c85b1068bf2f31d46ff582e7006e1f04f105b804ff3d764d1b0"
+            }
+          },
+          {
+            "id": "config-cdn",
+            "label": "Forward GET /api/config through CloudFront",
+            "meters": [
+              {
+                "label": "Viewer request count",
+                "usage": "unpriced",
+                "quantity": 1,
+                "evidence": [
+                  "infra/website.tf:104"
+                ]
+              },
+              {
+                "label": "Bytes delivered to the viewer",
+                "usage": "unpriced",
+                "quantity": null,
+                "evidence": [
+                  "infra/website.tf:104"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "56e4432701c80c5d4177631fa103b07a3b46efe78039c61c9c6c9302ccfb0d3a"
+            }
+          },
+          {
+            "id": "gateway",
+            "label": "GET /api/config",
+            "meters": [
+              {
+                "label": "HTTP API calls",
+                "usage": "requests",
+                "quantity": 1,
+                "evidence": [
+                  "infra/api.tf:5",
+                  "infra/api.tf:72"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "b9a4591a36da4e10a9d0232454a8910b29ef4e4a86d309f6d04bbb664206b6ce"
+            }
+          },
+          {
+            "id": "handler",
+            "label": "Run the API Lambda",
+            "meters": [
+              {
+                "label": "Lambda invocations",
+                "usage": "lambdaInvocations",
+                "quantity": 1,
+                "evidence": [
+                  "infra/map.tf:77"
+                ]
+              },
+              {
+                "label": "Billed duration (ms)",
+                "usage": "lambdaMs",
+                "quantity": null,
+                "evidence": [
+                  "cmd/lambda/api.py:86"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "8111c2dea079475bb3b2cea9c2571aaccb7423497fc31480797fdd4c21ad7682"
+            }
+          },
+          {
+            "id": "sign-in",
+            "label": "Sign in or renew the viewer session",
+            "meters": [
+              {
+                "label": "Chargeable active users",
+                "usage": "unpriced",
+                "quantity": null,
+                "evidence": [
+                  "web/src/session.ts:31",
+                  "infra/api.tf:21"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "d87b7f21dc46daeba889e031c77fd25c292bdcc455a298f373586b7709962c7e"
+            }
+          }
+        ],
+        "links": [
+          {
+            "from": "viewer",
+            "to": "cdn",
+            "evidence": [
+              "infra/website.tf:81"
+            ]
+          },
+          {
+            "from": "cdn",
+            "to": "site",
+            "evidence": [
+              "infra/website.tf:81"
+            ]
+          },
+          {
+            "from": "viewer",
+            "to": "config-cdn",
+            "evidence": [
+              "web/src/session.ts:3"
+            ]
+          },
+          {
+            "from": "config-cdn",
+            "to": "gateway",
+            "evidence": [
+              "infra/website.tf:104"
+            ]
+          },
+          {
+            "from": "gateway",
+            "to": "handler",
+            "evidence": [
+              "infra/api.tf:56",
+              "infra/api.tf:72"
+            ]
+          },
+          {
+            "from": "handler",
+            "to": "sign-in",
+            "evidence": [
+              "web/src/session.ts:3",
+              "web/src/session.ts:31"
+            ]
+          }
+        ],
+        "issues": [
+          "CloudFront traffic, cache misses, billed Lambda duration and monthly active users are unknown."
+        ],
+        "findings": []
+      }
+    },
+    {
+      "id": "load-map-history",
+      "label": "Load sixty minutes of history for one page",
+      "after": {
+        "runsPerUser": null,
+        "frequencyEvidence": "The browser polls every 30 seconds per needed page. Session length, number of pages, cache reuse and monthly runs per viewer are unknown.",
+        "steps": [
+          {
+            "id": "cdn",
+            "label": "Forward authenticated map request",
+            "meters": [
+              {
+                "label": "Viewer request count",
+                "usage": "unpriced",
+                "quantity": 1,
+                "evidence": [
+                  "infra/website.tf:104"
+                ]
+              },
+              {
+                "label": "Bytes delivered to the viewer",
+                "usage": "unpriced",
+                "quantity": null,
+                "evidence": [
+                  "infra/website.tf:104"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "56e4432701c80c5d4177631fa103b07a3b46efe78039c61c9c6c9302ccfb0d3a"
+            }
+          },
+          {
+            "id": "gateway",
+            "label": "GET /api/map",
+            "meters": [
+              {
+                "label": "HTTP API calls",
+                "usage": "requests",
+                "quantity": 1,
+                "evidence": [
+                  "infra/api.tf:5",
+                  "infra/api.tf:78"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "b9a4591a36da4e10a9d0232454a8910b29ef4e4a86d309f6d04bbb664206b6ce"
+            }
+          },
+          {
+            "id": "handler",
+            "label": "Run the API Lambda",
+            "meters": [
+              {
+                "label": "Lambda invocations",
+                "usage": "lambdaInvocations",
+                "quantity": 1,
+                "evidence": [
+                  "infra/map.tf:77"
+                ]
+              },
+              {
+                "label": "Billed duration (ms)",
+                "usage": "lambdaMs",
+                "quantity": null,
+                "evidence": [
+                  "cmd/lambda/api.py:53"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "8111c2dea079475bb3b2cea9c2571aaccb7423497fc31480797fdd4c21ad7682"
+            }
+          },
+          {
+            "id": "pages",
+            "label": "Get manifest and requested page history",
+            "meters": [
+              {
+                "label": "Strongly consistent reads (RRUs)",
+                "usage": "dynamoReadUnits",
+                "quantity": 61,
+                "evidence": [
+                  "cmd/lambda/api.py:35",
+                  "cmd/lambda/storage.py:74"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "7cf86f52f92d520fa8ee39284ffd1fdd13e56853a0ee25697ba494cdc04d0888"
+            }
+          }
+        ],
+        "links": [
+          {
+            "from": "cdn",
+            "to": "gateway",
+            "evidence": [
+              "infra/website.tf:104",
+              "web/src/useWeather.ts:154"
+            ]
+          },
+          {
+            "from": "gateway",
+            "to": "handler",
+            "evidence": [
+              "infra/api.tf:56",
+              "infra/api.tf:78"
+            ]
+          },
+          {
+            "from": "handler",
+            "to": "pages",
+            "evidence": [
+              "cmd/lambda/api.py:35",
+              "cmd/lambda/api.py:68"
+            ]
+          }
+        ],
+        "issues": [
+          "Viewer usage, HTTP billing units for larger requests, response volume and Lambda duration are unknown."
+        ],
+        "findings": [
+          "One manifest and up to 60 strong reads for the example's sub-4 KB pages after warm-up."
+        ]
+      }
+    },
+    {
+      "id": "poll-map-page",
+      "label": "Poll for new frames for one page",
+      "after": {
+        "runsPerUser": null,
+        "frequencyEvidence": "The browser polls every 30 seconds per needed page. Session length, number of pages, cache reuse and monthly runs per viewer are unknown.",
+        "steps": [
+          {
+            "id": "cdn",
+            "label": "Forward authenticated map request",
+            "meters": [
+              {
+                "label": "Viewer request count",
+                "usage": "unpriced",
+                "quantity": 1,
+                "evidence": [
+                  "infra/website.tf:104"
+                ]
+              },
+              {
+                "label": "Bytes delivered to the viewer",
+                "usage": "unpriced",
+                "quantity": null,
+                "evidence": [
+                  "infra/website.tf:104"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "56e4432701c80c5d4177631fa103b07a3b46efe78039c61c9c6c9302ccfb0d3a"
+            }
+          },
+          {
+            "id": "gateway",
+            "label": "GET /api/map",
+            "meters": [
+              {
+                "label": "HTTP API calls",
+                "usage": "requests",
+                "quantity": 1,
+                "evidence": [
+                  "infra/api.tf:5",
+                  "infra/api.tf:78"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "b9a4591a36da4e10a9d0232454a8910b29ef4e4a86d309f6d04bbb664206b6ce"
+            }
+          },
+          {
+            "id": "handler",
+            "label": "Run the API Lambda",
+            "meters": [
+              {
+                "label": "Lambda invocations",
+                "usage": "lambdaInvocations",
+                "quantity": 1,
+                "evidence": [
+                  "infra/map.tf:77"
+                ]
+              },
+              {
+                "label": "Billed duration (ms)",
+                "usage": "lambdaMs",
+                "quantity": null,
+                "evidence": [
+                  "cmd/lambda/api.py:53"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "8111c2dea079475bb3b2cea9c2571aaccb7423497fc31480797fdd4c21ad7682"
+            }
+          },
+          {
+            "id": "pages",
+            "label": "Get manifest and requested page history",
+            "meters": [
+              {
+                "label": "Strongly consistent reads (RRUs)",
+                "usage": "dynamoReadUnits",
+                "quantity": null,
+                "evidence": [
+                  "cmd/lambda/api.py:35",
+                  "cmd/lambda/storage.py:74"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "7cf86f52f92d520fa8ee39284ffd1fdd13e56853a0ee25697ba494cdc04d0888"
+            }
+          }
+        ],
+        "links": [
+          {
+            "from": "cdn",
+            "to": "gateway",
+            "evidence": [
+              "infra/website.tf:104",
+              "web/src/useWeather.ts:154"
+            ]
+          },
+          {
+            "from": "gateway",
+            "to": "handler",
+            "evidence": [
+              "infra/api.tf:56",
+              "infra/api.tf:78"
+            ]
+          },
+          {
+            "from": "handler",
+            "to": "pages",
+            "evidence": [
+              "cmd/lambda/api.py:35",
+              "cmd/lambda/api.py:68"
+            ]
+          }
+        ],
+        "issues": [
+          "Viewer usage, HTTP billing units for larger requests, response volume and Lambda duration are unknown."
+        ],
+        "findings": [
+          "A loaded page sends its last frame as an after cursor. With punctual refresh, each poll reads the manifest and zero or one new frame."
+        ]
+      }
+    },
+    {
+      "id": "query-archive",
+      "label": "Run an Athena query on archived telemetry",
+      "after": {
+        "runsPerUser": null,
+        "frequencyEvidence": "Analyst queries per month and TB scanned are unknown.",
+        "steps": [
+          {
+            "id": "athena",
+            "label": "Run query in weather workgroup",
+            "meters": [
+              {
+                "label": "Data scanned (TiB)",
+                "usage": "unpriced",
+                "quantity": null,
+                "evidence": [
+                  "infra/athena.tf:1"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "963c6477829930ec32b929e2fe78806adcb9b744a9b1aa021c0ce488fde470f5"
+            }
+          },
+          {
+            "id": "glue",
+            "label": "Resolve projected partitions and schema",
+            "meters": [],
+            "resource": {
+              "id": "cbb6c410e14121579163a23abb53df7fc52c41a76481a9e023756470b479710c"
+            }
+          },
+          {
+            "id": "archive",
+            "label": "Read source Parquet",
+            "meters": [
+              {
+                "label": "S3 origin requests",
+                "usage": "s3Get",
+                "quantity": null,
+                "evidence": [
+                  "infra/current.sql:1"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "3ae714941cb3e1e96b2ce8f0c9437a5342b36e9ea5f1cb108e45604f4dabc10e"
+            }
+          },
+          {
+            "id": "results",
+            "label": "Write query results",
+            "meters": [
+              {
+                "label": "Result writes",
+                "usage": "s3Put",
+                "quantity": null,
+                "evidence": [
+                  "infra/athena.tf:1"
+                ]
+              }
+            ],
+            "resource": {
+              "id": "df1b02b092ed3b333aae1bc7886f37d8cc4b04fd063e833bb46ea145e149c2fa"
+            }
+          }
+        ],
+        "links": [
+          {
+            "from": "athena",
+            "to": "glue",
+            "evidence": [
+              "infra/current.sql:1",
+              "infra/glue.tf:1"
+            ]
+          },
+          {
+            "from": "athena",
+            "to": "archive",
+            "evidence": [
+              "infra/current.sql:1",
+              "infra/glue.tf:1"
+            ]
+          },
+          {
+            "from": "athena",
+            "to": "results",
+            "evidence": [
+              "infra/athena.tf:1"
+            ]
+          }
+        ],
+        "issues": [
+          "Query count, scanned bytes, S3 operation counts and retained results are unknown."
+        ],
+        "findings": []
+      }
+    }
+  ],
+  "sharedMonthly": {
+    "after": [
+      {
+        "id": "table",
+        "label": "DynamoDB inventory",
+        "meters": [
+          {
+            "label": "Average retained table bytes including TTL lag",
+            "usage": "dynamoStoredBytes",
+            "quantity": null,
+            "evidence": [
+              "infra/dynamodb.tf:1"
+            ]
+          }
+        ],
+        "resource": {
+          "id": "7cf86f52f92d520fa8ee39284ffd1fdd13e56853a0ee25697ba494cdc04d0888"
+        }
+      },
+      {
+        "id": "site",
+        "label": "Version of the built dashboard in S3",
+        "meters": [
+          {
+            "label": "Website release assets (bytes)",
+            "usage": "s3StoredBytes",
+            "quantity": 2661629,
+            "evidence": [
+              "scripts/build.py:18",
+              "infra/website.tf:47"
+            ]
+          }
+        ],
+        "resource": {
+          "id": "3fdc06ac42f03c85b1068bf2f31d46ff582e7006e1f04f105b804ff3d764d1b0"
+        }
+      },
+      {
+        "id": "archive",
+        "label": "Retained archive",
+        "meters": [
+          {
+            "label": "Average retained telemetry bytes",
+            "usage": "s3StoredBytes",
+            "quantity": null,
+            "evidence": [
+              "infra/storage.tf:1",
+              "ARCHITECTURE.md:114"
+            ]
+          }
+        ],
+        "resource": {
+          "id": "3ae714941cb3e1e96b2ce8f0c9437a5342b36e9ea5f1cb108e45604f4dabc10e"
+        }
+      },
+      {
+        "id": "results",
+        "label": "Retained Athena results",
+        "meters": [
+          {
+            "label": "Average retained result bytes",
+            "usage": "s3StoredBytes",
+            "quantity": null,
+            "evidence": [
+              "infra/storage.tf:1",
+              "ARCHITECTURE.md:114"
+            ]
+          }
+        ],
+        "resource": {
+          "id": "df1b02b092ed3b333aae1bc7886f37d8cc4b04fd063e833bb46ea145e149c2fa"
+        }
+      }
+    ]
+  }
+}

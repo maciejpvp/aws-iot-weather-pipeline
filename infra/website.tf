@@ -1,9 +1,11 @@
 locals {
   site_dir = "${path.module}/../bin/site"
   site_types = {
-    js    = "text/javascript"
-    css   = "text/css"
-    woff2 = "font/woff2"
+    js      = "text/javascript"
+    css     = "text/css"
+    svg     = "image/svg+xml"
+    geojson = "application/geo+json"
+    woff2   = "font/woff2"
   }
   website_url = "https://${aws_cloudfront_distribution.website.domain_name}"
 }

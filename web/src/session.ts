@@ -5,7 +5,10 @@ export async function connect() {
   if (config.simulation)
     return {
       simulation: true,
-      globalModel: config.globalModel === true,
+      // The local mock follows the Lambda map contract by default.
+      globalModel:
+        config.globalModel === true &&
+        new URLSearchParams(location.search).get("model") === "global",
       headers: async () => ({}) as HeadersInit,
     };
   const { authority, clientId, domain } = config;

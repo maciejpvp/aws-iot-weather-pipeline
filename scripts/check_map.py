@@ -8,10 +8,25 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import sync_playwright, expect
 
 
+def restrict_to_mock(page, errors):
+    origin = urlsplit(os.getenv("MAP_URL", "http://127.0.0.1:3000")).netloc
+
+    def offline(route):
+        url = urlsplit(route.request.url)
+        if url.scheme in ("https", "http") and url.netloc != origin:
+            errors.append(route.request.url)
+            route.abort()
+        else:
+            route.continue_()
+
+    page.route("**/*", offline)
+
+
 def verify(browser, width, height, output):
     page = browser.new_page(
         viewport={"width": width, "height": height},
         has_touch=width < 800,
+        color_scheme="light",
         reduced_motion="reduce",
     )
     page.set_default_timeout(20000)
@@ -38,8 +53,11 @@ def verify(browser, width, height, output):
             tiles.append(tuple(int(q[k][0]) for k in ("z", "x", "y", "at")))
 
     page.on("request", record)
+    restrict_to_mock(page, errors)
+    global_model = width < 800
+    url = os.getenv("MAP_URL", "http://127.0.0.1:3000")
     page.route("**/api/map?*", intercept)
-    page.goto(os.getenv("MAP_URL", "http://127.0.0.1:3000"), wait_until="domcontentloaded")
+    page.goto(url + ("?model=global" if global_model else ""), wait_until="domcontentloaded")
     view = page.locator(".map-view")
     page.locator(".loading-map").wait_for()
     page.locator("aside[aria-busy=true]").wait_for()
@@ -56,21 +74,61 @@ def verify(browser, width, height, output):
     page.screenshot(path=output / f"map-{width}.png", full_page=True)
     locations = page.locator("aside select")
     expect(locations).to_have_value("@PL")
+    expect(page.locator("header")).not_to_contain_text("Symulacja")
+    expect(page.locator("header")).not_to_contain_text("Stacje")
     assert locations.locator("option").count() == 58
+    button("EN").click()
+    expect(page.locator("html")).to_have_attribute("lang", "en")
+    expect(page.locator("h1")).to_have_text("Poland")
+    expect(page.locator(".reading .numeric span").first).to_contain_text(".")
+    button("Dark theme").click()
+    expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+    expect(button("Show cities")).to_be_visible()
+    assert page.evaluate("document.body.scrollWidth <= innerWidth")
+    page.wait_for_timeout(450)
+    page.screenshot(path=output / f"dark-{width}.png", full_page=True)
+    page.reload(wait_until="domcontentloaded")
+    expect(button("Light theme")).to_be_visible()
+    expect(page.locator("h1")).to_have_text("Poland")
+    button("Light theme").click()
+    button("PL").click()
+    expect(page.locator("h1")).to_have_text("Polska")
+    expect(page.locator(".reading .numeric span").first).to_contain_text(",")
+    page.wait_for_timeout(900)
+    if width < 800:
+        sheet = page.locator(".sheet-toggle")
+        sheet.click()
+        expect(sheet).to_have_attribute("aria-expanded", "false")
+        expect(locations).to_be_hidden()
+        sheet.click()
+        expect(locations).to_be_visible()
     if width > 800:
-        # Pick the isolated Iceland marker through deck.gl on the Europe view.
+        # A polygon is clickable away from its marker. Hover never selects.
         snapshot = page.request.get(os.getenv("MAP_URL", "http://127.0.0.1:3000") + "/api/map").json()
-        island = next(p["current"] for p in snapshot["points"] if p["name"] == "@IS")
+        coords = {p["name"]: p["current"] for p in snapshot["points"]}
         box = view.bounding_box()
         size = 512 * 2 ** float(view.get_attribute("data-zoom"))
 
         def merc(lat):
             return math.asinh(math.tan(math.radians(lat))) / (2 * math.pi)
 
-        x = box["x"] + box["width"] / 2 + size * (island["lon"] - 16.5) / 360
-        y = box["y"] + box["height"] / 2 + size * (merc(55.3) - merc(island["lat"]))
-        page.mouse.click(x, y)
-        expect(locations).to_have_value("@IS")
+        def position(lon, lat):
+            return (box["x"] + box["width"] / 2 + size * (lon - 16.5) / 360,
+                    box["y"] + box["height"] / 2 + size * (merc(55.3) - merc(lat)))
+
+        page.mouse.move(*position(3, 45))
+        expect(view).to_have_attribute("data-hovered", "@FR")
+        expect(locations).to_have_value("@PL")
+        page.mouse.click(*position(3, 45))
+        expect(locations).to_have_value("@FR")
+
+        # Overlapping hit areas in Central Europe must not steal clicks.
+        for code in ("@AT", "@CZ", "@PL", "@SK", "@PL", "@IS"):
+            xy = position(coords[code]["lon"], coords[code]["lat"])
+            page.mouse.move(*xy)
+            expect(view).to_have_attribute("data-hovered", code)
+            page.mouse.click(*xy)
+            expect(locations).to_have_value(code)
     button("Pokaż miasta").wait_for()
     for name in ("Stacje IoT", "Kolory warstwy", "Cząsteczki wiatru"):
         toggle = button(name)
@@ -91,12 +149,14 @@ def verify(browser, width, height, output):
         button(layer).click()
         expect(button(layer)).to_have_attribute("aria-pressed", "true")
     assert not any(p for p, _ in requests), requests
-    assert len(set(t for _, _, _, t in tiles)) >= 2
+    if global_model:
+        assert len(set(t for _, _, _, t in tiles)) >= 2
     button("Świat").click()
     page.wait_for_function('Number(document.querySelector(".map-view").dataset.zoom)<2')
     page.wait_for_timeout(200)
     page.locator(".loading-map").wait_for(state="hidden")
-    assert any(z == 0 for z, *_ in tiles), tiles
+    if global_model:
+        assert any(z == 0 for z, *_ in tiles), tiles
     page.screenshot(path=output / f"world-{width}.png", full_page=True)
     button("Europa").click()
     locations.select_option("@DE")
@@ -104,8 +164,13 @@ def verify(browser, width, height, output):
     locations.select_option("berlin")
     button("Pokaż dzielnice").click()
     locations.select_option("Sektor 1")
-    button("Pokaż ulice").click()
+    button("EN").click()
+    expect(page.locator("h1")).to_have_text("Sector 1")
+    button("Show streets").click()
     locations.select_option("Ulica 1")
+    expect(page.locator("h1")).to_have_text("Street 1")
+    button("PL").click()
+    expect(page.locator("h1")).to_have_text("Ulica 1")
     button("Pokaż stacje").click()
     page.locator("h1").get_by_text("eu-de-berlin-", exact=False).wait_for()
     assert any(p == "@DE/berlin/Sektor 1/Ulica 1" for p, _ in requests), requests
@@ -117,6 +182,32 @@ def verify(browser, width, height, output):
     box = view.bounding_box()
     x, y = box["x"] + box["width"]/2, box["y"] + box["height"]/2
     if width > 800:
+        # Hovering Warsaw must not select it or obscure the Brest marker.
+        def city(code, name):
+            data = page.request.get(url + "/api/map", params={"parent": code}).json()
+            return next(p["current"] for p in data["points"] if p["name"] == name)
+
+        warsaw, brest = city("@PL", "warsaw"), city("@BY", "brest")
+        scale = 512 * 2 ** zoom
+        page.mouse.click(x + scale * (brest["lon"] - warsaw["lon"]) / 360,
+                         y + scale * (merc(warsaw["lat"]) - merc(brest["lat"])))
+        expect(view).to_have_attribute("data-selected", "@BY/brest")
+        page.mouse.move(x, y)
+        expect(view).to_have_attribute("data-hovered", "@PL/warsaw")
+        expect(view).to_have_attribute("data-selected", "@BY/brest")
+        page.screenshot(path=output / "city-hover.png")
+        page.mouse.click(x, y)
+        expect(view).to_have_attribute("data-selected", "@PL/warsaw")
+        # The caption moves above the boundary and keeps its hit area.
+        for expected in ("6.15", "7.15"):
+            button("Przybliż").click()
+            expect(view).to_have_attribute("data-zoom", expected)
+        page.mouse.move(x, y - 69)
+        expect(view).to_have_attribute("data-hovered", "@PL/warsaw")
+        page.screenshot(path=output / "city-boundary.png")
+        for expected in ("6.15", "5.15"):
+            button("Oddal").click()
+            expect(view).to_have_attribute("data-zoom", expected)
         page.mouse.move(x, y)
         page.mouse.wheel(0, -120)
         page.wait_for_function('z=>Number(document.querySelector(".map-view").dataset.zoom)>z', arg=zoom)
@@ -155,7 +246,10 @@ def verify(browser, width, height, output):
     page.screenshot(path=output / f"stations-{width}.png", full_page=True)
     assert any(p == "@PL/warsaw/Śródmieście/Marszałkowska" for p, _ in requests), requests
     page.wait_for_timeout(300)
-    assert any(z >= 14 for z, *_ in tiles)
+    if global_model:
+        assert any(z >= 14 for z, *_ in tiles)
+    else:
+        assert not tiles, tiles
     assert all(0 <= x < 2**z and 0 <= y < 2**z for z,x,y,_ in tiles)
     button("Cała Polska").click()
     button("Na żywo").click()
@@ -167,6 +261,65 @@ def verify(browser, width, height, output):
     page.close()
 
 
+def verify_refresh(browser):
+    """Deliver the last real sample separately while the user is in history."""
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda msg: errors.append(msg.text) if "WebGL: INVALID" in msg.text else None)
+    url = os.getenv("MAP_URL", "http://127.0.0.1:3000")
+    frames = page.request.get(url + "/api/map?history=1").json()[-16:]
+    replies = iter([[], frames[:-1], [frames[-1]], None, []])
+
+    def respond(route):
+        body = next(replies, [])
+        if body is None:
+            route.fulfill(status=503)
+        else:
+            route.fulfill(json=body)
+
+    restrict_to_mock(page, errors)
+    page.route("**/api/map?*", respond)
+    page.goto(url, wait_until="domcontentloaded")
+    refresh = page.get_by_role("button", name="Odśwież")
+    timeline = page.get_by_role("slider", name="Oś czasu")
+    page.get_by_text("Brak dostępnych pomiarów.").wait_for()
+    expect(timeline).to_be_disabled()
+    refresh.click()
+    expect(timeline).to_have_attribute("max", "14")
+    page.get_by_label("Zakres historii").select_option("15")
+    chart = page.get_by_role("slider", name="Temperatura w czasie")
+    chart.press("Home")
+    expect(timeline).to_have_value("0")
+    stamp = timeline.get_attribute("aria-valuetext")
+    end = page.locator(".latest").inner_text()
+    page.evaluate("""() => {
+        window.fixed = ['aside', '.series svg', '.timeline', '.map-view canvas'].map(
+            selector => [selector, document.querySelector(selector)]
+        );
+    }""")
+    camera = page.locator(".map-view").get_attribute("data-lon")
+    refresh.click()
+    expect(page.locator(".latest")).not_to_have_text(end)
+    expect(timeline).to_have_value("0")
+    expect(timeline).to_have_attribute("aria-valuetext", stamp)
+    assert page.locator(".map-view").get_attribute("data-lon") == camera
+    page.get_by_role("button", name="Na żywo").click()
+    expect(timeline).to_have_value("14")
+    refresh.click()
+    page.get_by_text("Brak połączenia z serwerem pomiarów.").wait_for()
+    expect(page.locator("aside select")).to_have_value("@PL")
+    refresh.click()
+    expect(page.locator(".notice")).to_be_hidden()
+    assert page.evaluate("fixed.every(([selector, node]) => document.querySelector(selector) === node)")
+    page.emulate_media(reduced_motion="reduce")
+    wind = page.get_by_role("button", name="Cząsteczki wiatru")
+    expect(wind).to_have_attribute("aria-pressed", "false")
+    assert not errors, errors
+    print("Refresh, history, empty state and recovery OK")
+    page.close()
+
+
 def verify_sensors_only(browser):
     """Use the sensor-only configuration and simulate older gauges without rainfall."""
     page = browser.new_page(viewport={"width": 900, "height": 720})
@@ -174,7 +327,7 @@ def verify_sensors_only(browser):
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("console", lambda msg: errors.append(msg.text) if "WebGL: INVALID" in msg.text else None)
     page.on("request", lambda r: fields.append(r.url) if "/api/field?" in r.url else None)
-    page.route("**/api/config", lambda route: route.fulfill(json={"simulation": True, "globalModel": False}))
+    restrict_to_mock(page, errors)
 
     def legacy(route):
         frames = route.fetch().json()
@@ -206,4 +359,5 @@ if __name__ == "__main__":
         for size in [(1440, 900), (390, 844)]:
             verify(chromium, *size, Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp"))
         verify_sensors_only(chromium)
+        verify_refresh(chromium)
         chromium.close()

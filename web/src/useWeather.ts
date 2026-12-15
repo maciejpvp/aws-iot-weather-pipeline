@@ -1,5 +1,5 @@
-import { useMemo, useEffect, useRef, useState } from "react";
-import { overviewZoom, projection, type Camera } from "./camera";
+import { useCallback, useMemo, useEffect, useRef, useState } from "react";
+import { cityZoom, overviewZoom, projection, type Camera } from "./camera";
 import { levelOf, type Page, type Point } from "./weather";
 import type { Session } from "./session";
 
@@ -8,6 +8,19 @@ const keyOf = (parent: string, n: number) => parent + "|" + n;
 const ms = (p: Page) => Date.parse(p.at);
 const hour = 3600000;
 const empty: Page[] = [];
+
+// Both live and pinned views share immutable pages. Bound the number of
+// visited branches without evicting any part of the current viewport.
+function store(cache: Cache, id: string, frames: Page[], wanted: string[]) {
+  const next = new Map(cache);
+  next.delete(id);
+  next.set(id, frames);
+  for (const old of next.keys()) {
+    if (next.size <= 36) break;
+    if (!wanted.includes(old)) next.delete(old);
+  }
+  return next;
+}
 
 // Resolve the visible branches from the same observation time. A coarse
 // marker stays visible until its more detailed observations arrive.
@@ -32,7 +45,7 @@ function resolve(
   const points: Point[] = [];
 
   const depth =
-    camera.zoom < 4.65
+    camera.zoom < cityZoom
       ? -1
       : camera.zoom < 8.7
         ? 0
@@ -85,30 +98,25 @@ function resolve(
       ? undefined
       : [...candidates].sort((a, b) => distance(a) - distance(b))[0]);
   const parent = selected?.parent ?? "";
-  const frames = (cache.get(key(parent)) ?? empty).filter(
-    (f) => ms(f) >= first && ms(f) <= end,
-  );
+  const series = cache.get(key(parent)) ?? empty;
   return {
     points,
-    times,
-    total: root
-      .find((f) => ms(f) === at)
-      ?.points.reduce((sum, p) => sum + p.current.count, 0),
+    root,
+    first,
     at,
     end,
     selected,
     parent,
-    frames,
+    series,
     wanted: [...wanted],
     page: Object.hasOwn(pages, parent) ? pages[parent] : 0,
-    next: frames.find((f) => ms(f) === at)?.next,
+    next: series.find((f) => ms(f) === at)?.next,
   };
 }
 
 export function useWeather(
   session: Session,
   camera: Camera,
-  time: number | null,
   minutes: number,
   selection: string,
 ) {
@@ -119,12 +127,40 @@ export function useWeather(
   const [errors, setErrors] = useState(new Set<string>());
   const [loading, setLoading] = useState(new Set<string>());
   const active = useRef(new Map<string, AbortController>());
-  const view = resolve(cache, pages, camera, time, minutes, selection);
+  // Pin references to the observed pages, including the start of the window.
+  // Polling continues independently so returning to live needs no extra request.
+  const [history, setHistory] = useState<{ at: number; pages: Cache } | null>(
+    null,
+  );
+  const seek = useCallback(
+    (at: number | null) => {
+      setHistory((prev) =>
+        at == null ? null : { at, pages: prev?.pages ?? cache },
+      );
+    },
+    [cache],
+  );
+  const source = history?.pages ?? cache;
+  const view = useMemo(
+    () =>
+      resolve(source, pages, camera, history?.at ?? null, minutes, selection),
+    [source, pages, camera, history?.at, minutes, selection],
+  );
+  const latestRoot = cache.get(keyOf("", pages[""] ?? 0))?.at(-1);
+  // Scrubbing changes the cursor, not the underlying chart geometry.
+  const times = useMemo(
+    () => view.root.map(ms).filter((t) => t >= view.first),
+    [view.root, view.first],
+  );
+  const frames = useMemo(
+    () => view.series.filter((f) => ms(f) >= view.first && ms(f) <= view.end),
+    [view.series, view.first, view.end],
+  );
   const keys = view.wanted.join("\n");
   // Camera moves inside the same branches do not invalidate GPU buffers.
   const points = useMemo(
     () => view.points,
-    [cache, keys, view.at, view.times[0]],
+    [source, keys, view.at, view.first],
   );
   const checked = useRef(new Map<string, number>());
   useEffect(() => {
@@ -144,8 +180,22 @@ export function useWeather(
       }
     }
     setLoading(new Set(active.current.keys()));
+    // A branch may still be in the live cache after leaving the pinned set.
+    setHistory((prev) => {
+      if (!prev) return prev;
+      let pinned = prev.pages;
+      for (const id of wanted) {
+        const frames = latest.current.get(id);
+        if (!pinned.has(id) && frames)
+          pinned = store(pinned, id, frames, wanted);
+      }
+      return pinned === prev.pages ? prev : { ...prev, pages: pinned };
+    });
     async function load(id: string) {
-      if (checked.current.get(id) === revision || active.current.has(id))
+      if (
+        (checked.current.get(id) === revision && latest.current.has(id)) ||
+        active.current.has(id)
+      )
         return;
       const controller = new AbortController();
       active.current.set(id, controller);
@@ -164,28 +214,33 @@ export function useWeather(
         const updates: Page[] = await response.json();
         if (!Array.isArray(updates)) throw new Error();
         if (controller.signal.aborted) return;
+        checked.current.set(id, revision);
+        setErrors((prev) => {
+          if (!prev.has(id)) return prev;
+          const set = new Set(prev);
+          set.delete(id);
+          return set;
+        });
+        if (
+          !updates.length &&
+          latest.current.has(id) &&
+          (!previous.length || ms(previous[0]) > Date.now() - hour)
+        )
+          return;
         const frames = previous
           .concat(updates)
           .filter((p) => ms(p) > Date.now() - hour)
           .slice(-60);
-        const next = new Map(latest.current);
-        next.delete(id);
-        next.set(id, frames);
-        // Keep a small set of recently visited branches for reverse zoom.
-        for (const old of next.keys()) {
-          if (next.size <= 36) break;
-          if (!wanted.includes(old) && !active.current.has(old)) {
-            next.delete(old);
-            checked.current.delete(old);
-          }
+        latest.current = store(latest.current, id, frames, wanted);
+        for (const old of checked.current.keys()) {
+          if (!latest.current.has(old)) checked.current.delete(old);
         }
-        latest.current = next;
-        checked.current.set(id, revision);
-        setCache(next);
-        setErrors((prev) => {
-          const set = new Set(prev);
-          set.delete(id);
-          return set;
+        // Publish new branches progressively. Existing branches are refreshed
+        // together so a station doesn't briefly revert to a country.
+        if (!previous.length) setCache(latest.current);
+        setHistory((prev) => {
+          if (!prev || prev.pages.has(id)) return prev;
+          return { ...prev, pages: store(prev.pages, id, frames, wanted) };
         });
       } catch {
         if (!controller.signal.aborted)
@@ -193,6 +248,7 @@ export function useWeather(
       } finally {
         if (active.current.get(id) === controller) {
           active.current.delete(id);
+          if (!active.current.size) setCache(latest.current);
           setLoading(new Set(active.current.keys()));
         }
       }
@@ -211,6 +267,11 @@ export function useWeather(
     !failed && (!camera.width || view.wanted.some((id) => !cache.has(id)));
   return {
     ...view,
+    times,
+    frames,
+    live: !history,
+    seek,
+    end: latestRoot ? ms(latestRoot) : 0,
     points,
     failed,
     isLoading,

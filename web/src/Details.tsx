@@ -1,290 +1,272 @@
+import { t } from "./i18n";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { animate } from "motion/react";
 import {
   ArrowDownRight,
   ArrowUpRight,
   ArrowRight,
-  ChevronsUpDown,
+  ArrowUp,
+  ChevronDown,
+  Clock3,
   CloudRain,
   Droplets,
   Gauge,
   Navigation,
   RadioTower,
   Wind,
+  type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
+  formatNumber,
   alignment,
   change,
   clock,
   label,
-  number,
-  signed,
+  levelOf,
   type Page,
   type Point,
 } from "./weather";
+import { AnimatedNumber, timing, useReducedMotion } from "./motion";
+import { History } from "./History";
 
 type Props = {
   points: Point[];
   selected: Point;
-  depth: number;
-  select: (name: string) => void;
-  enter: (name: string) => void;
+  select: (p: Point) => void;
+  enter: () => void;
   frames: Page[];
+  times: number[];
   at: number;
   seek: (t: number) => void;
 };
+
+export function Metric({
+  icon: Icon,
+  name,
+  children,
+  unit,
+}: {
+  icon: LucideIcon;
+  name: string;
+  children: ReactNode;
+  unit?: string;
+}) {
+  return (
+    <div>
+      <dt>
+        <Icon aria-hidden="true" />
+        {name}
+      </dt>
+      <dd>
+        {children}
+        {unit && <span className="unit">{unit}</span>}
+      </dd>
+    </div>
+  );
+}
+
 export function Details({
   points,
   selected,
-  depth,
   select,
   enter,
   frames,
+  times,
   at,
   seek,
 }: Props) {
-  const s = selected.current,
-    delta = change(selected);
+  const s = selected.current;
+  const depth = levelOf(selected.path);
+  const delta = change(selected);
   const pair = depth === 0 ? alignment(points, selected) : undefined;
-  const bearing = s
-    ? ((Math.atan2(s.east, s.north) * 180) / Math.PI + 360) % 360
-    : 0;
+  const bearing = ((Math.atan2(s.east, s.north) * 180) / Math.PI + 360) % 360;
   const direction = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][
     Math.round(bearing / 45) % 8
   ];
-  const coherent = s && Math.hypot(s.north, s.east) > 0.5;
+  const coherent = Math.hypot(s.north, s.east) > 0.5;
+  const heading = useRef<HTMLDivElement>(null);
+  const reduced = useReducedMotion();
+  useLayoutEffect(() => {
+    if (reduced) {
+      heading.current!.style.opacity = "1";
+      return;
+    }
+    const transition = animate(
+      heading.current!,
+      { opacity: [0.6, 1] },
+      { duration: timing.content, ease: timing.standard },
+    );
+    return () => transition.stop();
+  }, [selected.path, reduced]);
+  const Trend =
+    delta && delta > 0
+      ? ArrowUpRight
+      : delta && delta < 0
+        ? ArrowDownRight
+        : ArrowRight;
+  const stale = at - Date.parse(s.latest) > 180000;
   return (
-    <aside>
-      <div className="eyebrow">
-        {
-          ["Kraj / terytorium", "Miasto", "Dzielnica", "Ulica", "Stacja"][
-            depth + 1
-          ]
-        }
-      </div>
-      <div className="relative my-2 flex items-center justify-between gap-2">
-        <h1 className="truncate text-[27px] font-semibold tracking-tight">
-          {label(selected.name)}
-        </h1>
-        <ChevronsUpDown className="size-5 text-slate-400" />
-        <select
-          className="absolute inset-0 w-full cursor-pointer opacity-0"
-          aria-label="Wybierz lokalizację"
-          value={selected.name}
-          onChange={(e) => select(e.target.value)}
-        >
-          {points.map((p) => (
-            <option key={p.name} value={p.name}>
-              {label(p.name)}
-            </option>
-          ))}
-        </select>
-      </div>
-      {s ? (
-        <>
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <RadioTower size={15} /> Stacje · {s.count} <span>·</span> Pomiar o{" "}
-            {clock(s.latest)}
+    <>
+      <div className="entity">
+        <div ref={heading}>
+          <div className="context">
+            {
+              [
+                t("Kraj / terytorium"),
+                t("Miasto"),
+                t("Dzielnica"),
+                t("Ulica"),
+                t("Stacja"),
+              ][depth + 1]
+            }
           </div>
-          <div className="mt-6 flex items-center justify-between">
-            <div className="reading">
-              {number(s.temperature)}
-              <sup>°C</sup>
-            </div>
-            {delta !== null && (
-              <div
-                className={
-                  delta > 0 ? "trend warm" : delta < 0 ? "trend cool" : "trend"
-                }
-              >
-                {delta > 0 ? (
-                  <ArrowUpRight />
-                ) : delta < 0 ? (
-                  <ArrowDownRight />
-                ) : (
-                  <ArrowRight />
-                )}
-                {signed(delta)}°
-              </div>
+          <div className="location">
+            <h1 title={label(selected.name)}>
+              <span>{label(selected.name)}</span>
+            </h1>
+            <ChevronDown size={18} aria-hidden="true" />
+            <select
+              aria-label={t("Wybierz lokalizację")}
+              value={selected.name}
+              onChange={(e) => {
+                const p = points.find((p) => p.name === e.target.value);
+                if (p) select(p);
+              }}
+            >
+              {points.map((p) => (
+                <option key={p.path} value={p.name}>
+                  {label(p.name)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="metadata">
+          <span>
+            <RadioTower />
+            {t("Stacje")} <AnimatedNumber value={s.count} precision={0} />
+          </span>
+          <span className={stale ? "stale" : ""}>
+            <Clock3 />
+            {stale ? t("Stary pomiar") : t("Pomiar")} {clock(s.latest)}
+          </span>
+        </div>
+      </div>
+      <section className="temperature">
+        <h2>{depth === 3 ? t("Temperatura") : t("Średnia temperatura")}</h2>
+        <div className="summary">
+          <div className="reading">
+            <AnimatedNumber value={s.temperature} />
+            <sup>°C</sup>
+          </div>
+          <div className="trend">
+            {delta != null ? (
+              <>
+                <div>
+                  <Trend size={17} />
+                  <AnimatedNumber signed value={delta} /> °C
+                </div>
+                <span>
+                  {t("od")} {clock(times[0])}
+                </span>
+              </>
+            ) : (
+              t("Brak porównania")
             )}
           </div>
-          <div className="mt-1 text-[13px] text-slate-400">
-            Min. {number(s.min)}° <span className="mx-1.5">·</span> Maks.{" "}
-            {number(s.max)}°
-          </div>
-        </>
-      ) : (
-        <p className="my-6 text-slate-400">Brak pomiaru w tym oknie.</p>
-      )}
-      <History frames={frames} selected={selected} at={at} seek={seek} />
-      {s && (
-        <div className="metrics">
-          <div>
-            <Wind />
-            Wiatr <b>{number(s.windSpeed)} km/h</b>
-          </div>
-          <div>
-            <Navigation />
-            Kierunek{" "}
-            <b className="flex items-center gap-2">
-              {coherent ? (
-                <>
-                  <Navigation
-                    fill="currentColor"
-                    style={{ transform: `rotate(${bearing - 45}deg)` }}
-                  />
-                  {direction} · {Math.round(bearing) % 360}°
-                </>
-              ) : (
-                "Zmienny / cisza"
-              )}
+        </div>
+        <div className="extremes">
+          <span>
+            Min.{" "}
+            <b>
+              <AnimatedNumber value={s.min} /> °C
             </b>
-          </div>
-          <div>
-            <Droplets />
-            Wilgotność <b>{Math.round(s.humidity)}%</b>
-          </div>
-          <div>
-            <CloudRain /> Opady{" "}
-            <b>{s.rain == null ? "Brak pomiaru" : number(s.rain) + " mm/h"}</b>
-          </div>
-          <div>
-            <Gauge />
-            Ciśnienie <b>{Math.round(s.pressure)} hPa</b>
-          </div>
+          </span>
+          <span>
+            {t("Maks.")}{" "}
+            <b>
+              <AnimatedNumber value={s.max} /> °C
+            </b>
+          </span>
         </div>
-      )}
-      {pair && (
-        <div className="mt-4 rounded-lg border border-teal-300/20 bg-teal-300/5 p-3 text-xs leading-relaxed">
-          <strong className="text-teal-200">
-            {label(pair.from.name)} → {label(pair.to.name)}
-          </strong>
-          <p>
-            Wiatr w kierunku drugiego miasta ·{" "}
-            {number(pair.from.current!.windSpeed)} km/h. Wzrost temperatury u
-            celu · {number(change(pair.to)!)}°C.
-          </p>
-        </div>
-      )}
+      </section>
+      <History
+        frames={frames}
+        name={selected.name}
+        times={times}
+        at={at}
+        seek={seek}
+      />
+      <dl className="metrics">
+        <Metric icon={Wind} name={t("Wiatr")} unit="km/h">
+          <AnimatedNumber value={s.windSpeed} />
+        </Metric>
+        <Metric icon={Navigation} name={t("Kierunek")}>
+          {coherent ? (
+            <>
+              <ArrowUp
+                aria-hidden="true"
+                size={16}
+                style={{ transform: `rotate(${bearing}deg)` }}
+              />
+              {direction}
+              <span className="bearing">{Math.round(bearing) % 360}°</span>
+            </>
+          ) : (
+            <span className="missing">{t("Zmienny / cisza")}</span>
+          )}
+        </Metric>
+        <Metric icon={Droplets} name={t("Wilgotność")} unit="%">
+          <AnimatedNumber value={s.humidity} precision={0} />
+        </Metric>
+        <Metric
+          icon={CloudRain}
+          name={t("Opady")}
+          unit={s.rain != null ? "mm/h" : undefined}
+        >
+          {s.rain == null ? (
+            <span className="missing">{t("Brak pomiaru")}</span>
+          ) : (
+            <AnimatedNumber value={s.rain} />
+          )}
+        </Metric>
+        <Metric icon={Gauge} name={t("Ciśnienie")} unit="hPa">
+          <AnimatedNumber value={s.pressure} precision={0} />
+        </Metric>
+      </dl>
       {depth < 3 ? (
-        <Button className="mt-5 w-full" onClick={() => enter(selected.name)}>
+        <Button className="drill w-full" onClick={enter}>
           {
-            ["Pokaż miasta", "Pokaż dzielnice", "Pokaż ulice", "Pokaż stacje"][
-              depth + 1
-            ]
+            [
+              t("Pokaż miasta"),
+              t("Pokaż dzielnice"),
+              t("Pokaż ulice"),
+              t("Pokaż stacje"),
+            ][depth + 1]
           }
           <ArrowRight />
         </Button>
       ) : (
-        s && (
-          <p className="mt-5 text-sm text-teal-200">
-            {Math.abs(s.lat).toFixed(5)}° {s.lat < 0 ? "S" : "N"} ·{" "}
-            {Math.abs(s.lon).toFixed(5)}° {s.lon < 0 ? "W" : "E"}
-          </p>
-        )
+        <div className="coordinates">
+          {formatNumber(Math.abs(s.lat), 5)}° {s.lat < 0 ? "S" : "N"} ·{" "}
+          {formatNumber(Math.abs(s.lon), 5)}° {s.lon < 0 ? "W" : "E"}
+        </div>
       )}
-      <p className="mt-4 text-xs leading-relaxed text-slate-400">
-        Smugi wskazują, dokąd wieje wiatr. Kolory między punktami są
-        interpolowane. Zmiana temperatury nie przesądza o jej przyczynie.
-      </p>
-    </aside>
-  );
-}
-
-function History({
-  frames,
-  selected,
-  at,
-  seek,
-}: {
-  frames: Page[];
-  selected: Point;
-  at: number;
-  seek: (t: number) => void;
-}) {
-  const samples = frames.map(
-    (f) => f.points.find((p) => p.name === selected.name)?.current.temperature,
-  );
-  const valid = samples.filter((t) => t !== undefined);
-  const lo = Math.min(...valid),
-    hi = Math.max(...valid);
-  const x = (i: number) => 4 + (240 * i) / Math.max(1, samples.length - 1);
-  const y = (t: number) => (hi === lo ? 30 : 52 - (44 * (t - lo)) / (hi - lo));
-  const index = frames.findIndex((f) => Date.parse(f.at) === at);
-  const d = samples
-    .map((t, i) =>
-      t === undefined
-        ? ""
-        : `${samples[i - 1] === undefined ? "M" : "L"}${x(i)} ${y(t)}`,
-    )
-    .join(" ");
-  if (!frames.length) return null;
-  return (
-    <div className="comparison">
-      <div className="flex items-center justify-between">
-        <span>Temperatura</span>
-        <span className="text-teal-200">
-          {clock(at)} · {number(selected.current.temperature)}°C
-        </span>
-      </div>
-      <svg
-        className="mt-2 block h-16 w-full cursor-crosshair"
-        viewBox="0 0 248 60"
-        preserveAspectRatio="none"
-        aria-label="Historia temperatury"
-        role="img"
-        onClick={(e) => {
-          const box = e.currentTarget.getBoundingClientRect();
-          const i = Math.round(
-            ((e.clientX - box.left) / box.width) * (frames.length - 1),
-          );
-          seek(Date.parse(frames[i].at));
-        }}
-      >
-        <path
-          d="M0 10 H248 M0 30 H248 M0 50 H248"
-          stroke="#304050"
-          strokeDasharray="2 4"
-        />
-        <path
-          d={d}
-          fill="none"
-          stroke="#5eead4"
-          strokeWidth="2"
-          strokeLinejoin="round"
-        />
-        {index >= 0 && (
-          <>
-            <line
-              x1={x(index)}
-              x2={x(index)}
-              y1="0"
-              y2="60"
-              stroke="#fff9"
-              strokeDasharray="3 3"
-            />
-            <circle
-              cx={x(index)}
-              cy={y(selected.current.temperature)}
-              r="3"
-              fill="#5eead4"
-              stroke="white"
-            />
-          </>
-        )}
-      </svg>
-      <div className="mt-1 flex justify-between text-[11px]">
-        <span>{clock(frames[0].at)}</span>
-        <span>
-          {number(lo)}° – {number(hi)}°
-        </span>
-        <span>{clock(frames[frames.length - 1].at)}</span>
-      </div>
-      <p className="mt-2">
-        Zmiana od {clock(frames[0].at)} ·{" "}
-        {change(selected) === null
-          ? "brak porównania"
-          : signed(change(selected)!) + "°C"}
-      </p>
-    </div>
+      {pair && (
+        <details className="alignment">
+          <summary>
+            {label(pair.from.name)} → {label(pair.to.name)}
+          </summary>
+          <p>
+            {t("Wiatr w stronę drugiego miasta")} ·{" "}
+            <AnimatedNumber value={pair.from.current.windSpeed} /> km/h.
+            {t("Temperatura u celu wzrosła o")}{" "}
+            <AnimatedNumber value={change(pair.to)} /> °C.{" "}
+            {t("Zbieżność nie przesądza o przyczynie zmiany.")}
+          </p>
+        </details>
+      )}
+    </>
   );
 }

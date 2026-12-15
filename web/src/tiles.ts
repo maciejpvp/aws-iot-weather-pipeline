@@ -46,13 +46,19 @@ export function useTiles(
   baseline?: number,
 ) {
   const cache = useRef(new Map<string, Cell[]>());
-  const [tiles, setTiles] = useState<Tile[]>([]);
+  const [{ tiles, observation, start }, setTiles] = useState<{
+    tiles: Tile[];
+    observation: number;
+    start?: number;
+  }>({ tiles: [], observation: 0 });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
+  const [retry, setRetry] = useState(0);
   const keys = camera.width && camera.height ? visible(camera) : "";
   useEffect(() => {
     if (!at || !keys) {
-      setTiles([]);
+      setError(false);
+      setTiles({ tiles: [], observation: 0 });
       setLoading(false);
       return;
     }
@@ -64,7 +70,7 @@ export function useTiles(
       return { key, z, x, y, n: 2 ** z };
     });
     if (!model) {
-      setTiles(descriptors);
+      setTiles({ tiles: descriptors, observation: at, start: baseline });
       return;
     }
     async function load(tile: Tile, time: number) {
@@ -113,12 +119,12 @@ export function useTiles(
           }),
         );
         if (!signal.aborted) {
-          setTiles(ready);
+          setTiles({ tiles: ready, observation: at, start: baseline });
           setError(false);
         }
       } catch {
         if (!signal.aborted) {
-          setTiles(descriptors);
+          setTiles({ tiles: descriptors, observation: at, start: baseline });
           setError(true);
         }
       } finally {
@@ -129,8 +135,18 @@ export function useTiles(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [keys, model, at, baseline]);
-  return { tiles, loading, error };
+  }, [keys, model, at, baseline, retry]);
+  return {
+    tiles,
+    observation,
+    loading,
+    error,
+    retry: () => setRetry((n) => n + 1),
+    waiting:
+      model &&
+      !!at &&
+      (at !== observation || (!!baseline && start !== baseline)),
+  };
 }
 
 export function centerSample(tiles: Tile[], camera: Camera) {

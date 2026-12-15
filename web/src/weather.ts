@@ -1,3 +1,4 @@
+import { language } from "./i18n";
 export type Stats = {
   bounds: [number, number, number, number];
   lat: number;
@@ -28,8 +29,11 @@ export type Layer = "temperature" | "change" | "windSpeed" | "rain";
 export function levelOf(path: string) {
   return path.split("/").length - (path.startsWith("@") ? 2 : 1);
 }
-const countries = new Intl.DisplayNames(["pl"], { type: "region" });
-const cities: Record<string, string> = {
+const countries = {
+  pl: new Intl.DisplayNames(["pl"], { type: "region" }),
+  en: new Intl.DisplayNames(["en"], { type: "region" }),
+};
+const translatedCities: Record<string, string> = {
   london: "Londyn",
   paris: "Paryż",
   madrid: "Madryt",
@@ -43,6 +47,8 @@ const cities: Record<string, string> = {
   athens: "Ateny",
   brussels: "Bruksela",
   warsaw: "Warszawa",
+};
+const localNames: Record<string, string> = {
   gdansk: "Gdańsk",
   krakow: "Kraków",
   wroclaw: "Wrocław",
@@ -55,17 +61,40 @@ const cities: Record<string, string> = {
   slupsk: "Słupsk",
 };
 export function label(name: string) {
-  if (/^@[A-Z]{2}$/.test(name)) return countries.of(name.slice(1)) ?? name;
-  if (Object.hasOwn(cities, name)) return cities[name];
+  if (/^@[A-Z]{2}$/.test(name))
+    return countries[language].of(name.slice(1)) ?? name;
+  if (Object.hasOwn(localNames, name)) return localNames[name];
+  if (language === "pl" && Object.hasOwn(translatedCities, name))
+    return translatedCities[name];
+  if (language === "en") {
+    if (name === "koeln") return "Cologne";
+    if (/^(Sektor|Ulica) [0-9]+$/.test(name))
+      return name.replace("Sektor", "Sector").replace("Ulica", "Street");
+  }
   if (/^(pl|eu)-/.test(name)) return name;
   return name
     .split("-")
     .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
     .join(" ");
 }
-export const number = (x: number) =>
-  (Math.abs(x) < 0.05 ? 0 : x).toFixed(1).replace(".", ",");
-export const signed = (x: number) => (x >= 0.05 ? "+" : "") + number(x);
+const formats = new Map<string, Intl.NumberFormat>();
+export function formatNumber(x: number, precision = 1, signed = false) {
+  const key = language + precision + ":" + signed;
+  if (!formats.has(key))
+    formats.set(
+      key,
+      new Intl.NumberFormat(language === "pl" ? "pl-PL" : "en-GB", {
+        minimumFractionDigits: precision,
+        maximumFractionDigits: precision,
+        signDisplay: signed ? "exceptZero" : "auto",
+      }),
+    );
+  return formats
+    .get(key)!
+    .format(Math.abs(x) < 0.5 / 10 ** precision ? 0 : x)
+    .replace("-", "−");
+}
+export const number = (x: number) => formatNumber(x);
 const timeFormat = new Intl.DateTimeFormat("pl-PL", {
   timeZone: "Europe/Warsaw",
   hour: "2-digit",
@@ -87,24 +116,6 @@ export const ranges: Record<Layer, [number, number]> = {
   windSpeed: [0, 40],
   rain: [0, 12],
 };
-// A single range for the selected history keeps colors comparable during replay.
-export function scale(
-  layer: Layer,
-  frames: Page[],
-  zoom: number,
-): [number, number] {
-  if (layer !== "temperature" || zoom < 4) return ranges[layer];
-  let lo = Infinity,
-    hi = -Infinity;
-  for (const frame of frames)
-    for (const p of frame.points) {
-      lo = Math.min(lo, p.current.temperature);
-      hi = Math.max(hi, p.current.temperature);
-    }
-  if (!Number.isFinite(lo)) return ranges[layer];
-  const margin = Math.max(0.2, ((zoom < 8.7 ? 12 : 2) - (hi - lo)) / 2);
-  return [Math.floor((lo - margin) * 2) / 2, Math.ceil((hi + margin) * 2) / 2];
-}
 export const units = {
   temperature: "°C",
   change: "°C",

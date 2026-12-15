@@ -10,7 +10,12 @@ export type Camera = {
 };
 export const levelZoom = [5.65, 11.1, 13.55, 16.2];
 export const overviewZoom = 1.5;
-const europe = { lon: 16.5, lat: 55.3, zoom: innerWidth < 800 ? 1.7 : 2.5 };
+export const cityZoom = 4.65;
+export const europe = {
+  lon: 16.5,
+  lat: 55.3,
+  zoom: innerWidth < 800 ? 2.4 : innerWidth < 1240 ? 2.8 : 3.15,
+};
 export const wrap = (v: number, period: number) =>
   v - period * Math.floor(v / period);
 export const mercX = (lon: number) => (lon + 180) / 360;

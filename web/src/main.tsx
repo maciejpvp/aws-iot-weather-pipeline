@@ -1,133 +1,194 @@
-import { useState } from "react";
+import { t, useLanguage, setLanguage } from "./i18n";
+import "@fontsource-variable/inter";
+import "./style.css";
+import { useTheme } from "./useTheme";
+import { useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { MotionConfig } from "motion/react";
 import {
+  Moon,
+  Sun,
   ChevronRight,
+  ChevronUp,
+  Clock3,
   CloudRain,
   Globe2,
-  CloudSun,
   LogOut,
-  Mouse,
   RefreshCw,
-  Thermometer,
-  TrendingUp,
   Wind,
+  CircleAlert,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { connect, type Session } from "./session";
 import {
+  formatNumber,
   clock,
   label,
   levelOf,
-  number,
-  scale,
   type Layer,
   type Point,
 } from "./weather";
-import { Details } from "./Details";
+import { Details, Metric } from "./Details";
 import { WeatherMap } from "./Map";
 import { Timeline } from "./Timeline";
-import { useCamera, levelZoom, overviewZoom, wrap } from "./camera";
+import { useCamera, levelZoom, overviewZoom, wrap, europe } from "./camera";
 import { useTiles, centerSample } from "./tiles";
 import { useWeather } from "./useWeather";
-import "@fontsource-variable/inter";
-import "./style.css";
+import { AnimatedNumber } from "./motion";
+import symbol from "./isobars.svg";
 
-const layers = [
-  ["temperature", "Temperatura", Thermometer],
-  ["rain", "Opady", CloudRain],
-  ["change", "Zmiana", TrendingUp],
-  ["windSpeed", "Wiatr", Wind],
-] as const;
-
-function Skeleton() {
+function Brand() {
   return (
-    <aside aria-busy="true" aria-label="Pobieranie pomiarów">
-      {[24, 48, 20, 78, 126, 40, 40, 40, 40].map((h, i) => (
-        <div
-          key={i}
-          style={{ height: h, width: i < 3 ? "65%" : "100%" }}
-          className="skeleton mb-4"
-        />
-      ))}
-    </aside>
+    <div className="brand">
+      <img src={symbol} alt="" width="36" height="36" />
+      <span>Open Weather</span>
+    </div>
   );
 }
 
 function App({ session }: { session: Session }) {
+  const language = useLanguage();
+  const { theme, toggleTheme } = useTheme();
   const controls = useCamera();
   const [selection, select] = useState("@PL");
-  const [time, seek] = useState<number | null>(null);
   const [minutes, setMinutes] = useState(60);
   const [layer, setLayer] = useState<Layer>("temperature");
-  const data = useWeather(session, controls.camera, time, minutes, selection);
-  const { points, selected, parent, frames, at, isLoading } = data;
+  const [collapsed, collapse] = useState(false);
+  const data = useWeather(session, controls.camera, minutes, selection);
+  const { points, selected, parent, frames, at, isLoading, times, seek } = data;
   const grid = useTiles(
     controls.camera,
     session.globalModel,
     at,
-    layer === "change" ? data.times[0] : undefined,
+    layer === "change" ? times[0] : undefined,
   );
+  function reload() {
+    data.reload();
+    if (grid.error) grid.retry();
+  }
   const center = centerSample(grid.tiles, controls.camera);
-  const { lon, lat } = controls.camera;
+  const { lon, lat, zoom } = controls.camera;
   const longitude = wrap(lon + 180, 360) - 180;
-  const path = parent ? parent.split("/") : [];
-  const depth = selected ? levelOf(selected.path) : 0;
+  const path = selected?.path.split("/") ?? [];
+  const navigation = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const nav = navigation.current!;
+    nav.scrollLeft = nav.scrollWidth;
+  }, [selected?.path, language]);
   const siblings = points.filter((p) => p.parent === parent);
   function enter(p: Point) {
     const level = levelOf(p.path) + 1;
-    if (level > 3) return;
     select("");
     controls.fly(levelZoom[level], p.current);
   }
-  function choose(name: string) {
-    const p = siblings.find((p) => p.name === name);
-    if (!p) return;
+  function choose(p: Point) {
     select(p.path);
-    if (controls.camera.zoom > 0) controls.fly(controls.camera.zoom, p.current);
+    if (zoom > 0) controls.fly(zoom, p.current);
   }
+  const empty = !isLoading && !times.length;
   const warning = data.failed
-    ? "Nie udało się odświeżyć danych."
+    ? t("Brak połączenia z serwerem pomiarów.")
     : grid.error
-      ? "Nie udało się pobrać modelu globalnego."
-      : !isLoading && !data.times.length
-        ? "Oczekiwanie na pomiary…"
+      ? t("Nie udało się pobrać modelu globalnego.")
+      : empty
+        ? t("Oczekiwanie na pomiary…")
         : data.end && Date.now() - data.end > 180000
-          ? "Brak nowych pomiarów."
+          ? t("Brak nowych pomiarów od ponad 3 minut.")
           : null;
+  const world = zoom < overviewZoom;
   return (
     <>
       <header>
-        <div className="flex items-center gap-2 text-xl font-semibold tracking-tight">
-          <CloudSun className="size-8 text-teal-300" />
-          WeatherIoT
-        </div>
-        <div className="ml-auto flex items-center gap-2 text-[13px] text-slate-300">
-          <i className={warning ? "bg-amber-400" : "bg-teal-300"} />
-          {session.simulation ? "Symulacja" : "AWS"}
-          {data.total != null && !data.next && !data.page && (
-            <span className="hidden sm:inline">
-              {" "}
-              · Stacje {data.total.toLocaleString("pl-PL")}
-            </span>
-          )}
-          {!!data.end && (
-            <span className="ml-2 border-l border-white/15 pl-4">
-              {clock(data.end)}
-            </span>
-          )}
+        <Brand />
+        <nav ref={navigation} aria-label={t("Poziom mapy")}>
+          <button
+            aria-current={world ? "location" : undefined}
+            onClick={() => {
+              select("");
+              controls.home("world");
+            }}
+          >
+            <Globe2 size={16} />
+            {t("Świat")}
+          </button>
+          <ChevronRight />
+          <button
+            aria-current={!world && !selected ? "location" : undefined}
+            onClick={() => {
+              select("");
+              controls.home();
+            }}
+          >
+            {t("Europa")}
+          </button>
+          {path.map((part, i) => {
+            const id = path.slice(0, i + 1).join("/");
+            const current = i === path.length - 1;
+            return (
+              <div key={id}>
+                <ChevronRight />
+                <button
+                  aria-current={current ? "location" : undefined}
+                  title={label(part)}
+                  onClick={() => {
+                    select(id);
+                    controls.fly(
+                      levelOf(id) < 0 ? europe.zoom : levelZoom[levelOf(id)],
+                      selected?.current,
+                    );
+                  }}
+                >
+                  <span>{label(part)}</span>
+                </button>
+              </div>
+            );
+          })}
+        </nav>
+        <div className="global">
+          <span
+            className="latest"
+            title={t("Ostatnia obserwacja · czas w Warszawie")}
+          >
+            <Clock3 />
+            {data.end ? clock(data.end) : "—"}
+          </span>
           <Button
             size="icon"
             variant="ghost"
-            aria-label="Odśwież"
-            onClick={data.reload}
+            aria-label={t("Odśwież")}
+            onClick={reload}
           >
-            <RefreshCw className={data.refreshing ? "animate-spin" : ""} />
+            <RefreshCw className={data.refreshing ? "refreshing" : ""} />
+          </Button>
+          <div className="languages" role="group" aria-label={t("Język")}>
+            {(["pl", "en"] as const).map((code) => (
+              <button
+                key={code}
+                type="button"
+                lang={code}
+                title={code === "pl" ? "Polski" : "English"}
+                aria-pressed={language === code}
+                onClick={() => setLanguage(code)}
+              >
+                {code.toUpperCase()}
+              </button>
+            ))}
+          </div>
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label={
+              theme === "light" ? t("Ciemny motyw") : t("Jasny motyw")
+            }
+            onClick={toggleTheme}
+          >
+            {theme === "light" ? <Moon /> : <Sun />}
           </Button>
           {session.logout && (
             <Button
               size="icon"
               variant="ghost"
-              aria-label="Wyloguj"
+              aria-label={t("Wyloguj")}
               onClick={session.logout}
             >
               <LogOut />
@@ -136,99 +197,111 @@ function App({ session }: { session: Session }) {
         </div>
       </header>
       <main>
-        <section>
-          <div className="toolbar">
-            <nav aria-label="Poziom mapy">
-              <button
-                className="cursor-pointer text-teal-200 flex items-center gap-1.5"
-                onClick={() => {
-                  select("");
-                  controls.home("world");
-                }}
+        <aside
+          aria-label={t("Szczegóły lokalizacji")}
+          aria-busy={isLoading}
+          data-collapsed={collapsed}
+        >
+          <button
+            className="sheet-toggle"
+            aria-expanded={!collapsed}
+            aria-controls="inspector"
+            onClick={() => collapse(!collapsed)}
+          >
+            {collapsed && selected
+              ? label(selected.name)
+              : t("Szczegóły pomiaru")}
+            {collapsed && selected && (
+              <span>
+                <AnimatedNumber value={selected.current.temperature} /> °C
+              </span>
+            )}
+            <ChevronUp size={18} />
+          </button>
+          <div id="inspector">
+            {selected ? (
+              <Details
+                points={siblings}
+                selected={selected}
+                select={choose}
+                enter={() => enter(selected)}
+                frames={frames}
+                at={at}
+                times={times}
+                seek={seek}
+              />
+            ) : isLoading ? (
+              <div
+                className="placeholder"
+                aria-label={t("Pobieranie pomiarów")}
               >
-                <Globe2 size={16} />
-                Świat
-              </button>
-              {["Europa", ...path].map((s, i) => (
-                <div className="flex items-center" key={i}>
-                  <ChevronRight className="mx-1 size-4 text-slate-500" />
-                  <button
-                    className={
-                      path.length === i && selected
-                        ? "text-white"
-                        : "cursor-pointer text-slate-400 hover:text-teal-200"
-                    }
-                    onClick={() => {
-                      select(path.slice(0, i + 1).join("/"));
-                      if (i === 0) controls.home();
-                      else
-                        controls.fly(
-                          levelZoom[i - Number(path[0].startsWith("@"))],
-                          selected?.current,
-                        );
-                    }}
-                  >
-                    {label(s)}
-                  </button>
+                {[16, 30, 16, 64, 20, 124, 32, 32, 32, 32, 32].map((h, i) => (
+                  <div
+                    key={i}
+                    style={{ height: h, width: i < 4 ? "62%" : "100%" }}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="overview">
+                <div className="context">
+                  {session.globalModel ? t("Model globalny") : t("Widok mapy")}
                 </div>
-              ))}
-            </nav>
-            <div className="panel flex p-1">
-              {layers.map(([id, text, Icon]) => (
-                <Button
-                  size="sm"
-                  key={id}
-                  variant={id === layer ? "active" : "ghost"}
-                  aria-pressed={id === layer}
-                  onClick={() => setLayer(id)}
-                >
-                  <Icon />
-                  {text}
-                </Button>
-              ))}
-            </div>
-          </div>
-          {warning && (
-            <div role="alert" className="text-center text-sm text-amber-300">
-              {warning}
-            </div>
-          )}
-          <WeatherMap
-            controls={controls}
-            points={points}
-            selected={selected}
-            layer={layer}
-            tiles={grid.tiles}
-            range={scale(layer, selected ? frames : [], controls.camera.zoom)}
-            select={(p) => select(p.path)}
-            isLoading={isLoading || grid.loading}
-          />
-          {data.times.length ? (
-            <Timeline
-              times={data.times}
-              at={at}
-              live={time === null}
-              seek={seek}
-              minutes={minutes}
-              setMinutes={setMinutes}
-            />
-          ) : (
-            <div className="timeline skeleton" />
-          )}
-          <footer>
-            <span className="flex items-center gap-1.5">
-              <Mouse size={14} /> Przewiń, aby zmienić skalę · Przeciągnij, aby
-              przesunąć
-            </span>
-            {data.next || data.page ? (
-              <div>
+                <h1>
+                  {formatNumber(Math.abs(lat), 2)}° {lat < 0 ? "S" : "N"} ·{" "}
+                  {formatNumber(Math.abs(longitude), 2)}°{" "}
+                  {longitude < 0 ? "W" : "E"}
+                </h1>
+                {center && (
+                  <>
+                    <p>
+                      {t("Środek mapy")} · {clock(grid.observation)}
+                    </p>
+                    <div className="reading">
+                      <AnimatedNumber value={center[0]} />
+                      <sup>°C</sup>
+                    </div>
+                    <dl className="metrics">
+                      <Metric icon={Wind} name={t("Wiatr")} unit="km/h">
+                        <AnimatedNumber
+                          value={Math.hypot(center[1], center[2])}
+                        />
+                      </Metric>
+                      <Metric icon={CloudRain} name={t("Opady")} unit="mm/h">
+                        <AnimatedNumber value={center[3]} />
+                      </Metric>
+                    </dl>
+                  </>
+                )}
+                <p>
+                  {data.failed
+                    ? t("Nie udało się wczytać pomiarów.")
+                    : empty
+                      ? t("Brak dostępnych pomiarów.")
+                      : world
+                        ? t(
+                            "Przybliż mapę lub wybierz punkt, aby zobaczyć pomiary stacji IoT.",
+                          )
+                        : t("Brak pomiarów stacji IoT w tym widoku.")}
+                </p>
+                {data.failed ? (
+                  <Button onClick={reload}>{t("Spróbuj ponownie")}</Button>
+                ) : (
+                  <Button onClick={() => controls.home()}>
+                    {t("Pokaż Europę")}
+                  </Button>
+                )}
+              </div>
+            )}
+            {!!(data.next || data.page) && (
+              <div className="flex gap-2 mt-3">
                 <Button
                   size="sm"
                   variant="outline"
                   disabled={!data.page}
                   onClick={() => data.setPage(data.page - 1)}
                 >
-                  Wstecz
+                  {t("Wstecz")}
                 </Button>
                 <Button
                   size="sm"
@@ -236,95 +309,96 @@ function App({ session }: { session: Session }) {
                   disabled={!data.next}
                   onClick={() => data.setPage(data.next!)}
                 >
-                  Dalej
+                  {t("Dalej")}
                 </Button>
               </div>
-            ) : (
-              <span>
-                {session.globalModel
-                  ? "Model globalny · Symulacja"
-                  : "Stacje IoT"}{" "}
-                · GeoNames CC BY 4.0
-              </span>
             )}
-          </footer>
-        </section>
-        {isLoading ? (
-          <Skeleton />
-        ) : selected ? (
-          <Details
-            points={siblings}
-            selected={selected}
-            select={choose}
-            enter={() => enter(selected)}
-            frames={frames}
-            at={at}
-            seek={seek}
-            depth={depth}
-          />
-        ) : (
-          <aside>
-            <div className="eyebrow">
-              {session.globalModel
-                ? "Model globalny · Symulacja"
-                : "Widok mapy"}
-            </div>
-            <h1 className="mt-3 text-xl font-medium">
-              {Math.abs(lat).toFixed(2)}° {lat < 0 ? "S" : "N"} ·{" "}
-              {Math.abs(longitude).toFixed(2)}° {longitude < 0 ? "W" : "E"}
-            </h1>
-            {center && (
-              <>
-                <p className="mt-2 text-sm text-slate-400">
-                  Środek mapy · {clock(at)}
+            <footer>
+              <details>
+                <summary>{t("Źródła danych")}</summary>
+                <p>
+                  {session.simulation && t("Pomiary symulowane.")}{" "}
+                  {t("Lokalizacje")} · GeoNames CC BY 4.0. {t("Granice")} ·
+                  Natural Earth,
+                  <a href="https://docs.overturemaps.org/attribution/">
+                    {" "}
+                    Overture Maps
+                  </a>{" "}
+                  {t("i")}
+                  <a href="https://www.openstreetmap.org/copyright">
+                    {" "}
+                    © OpenStreetMap
+                  </a>{" "}
+                  (ODbL).
                 </p>
-                <div className="reading mt-6">
-                  {number(center[0])}
-                  <sup>°C</sup>
-                </div>
-                <div className="metrics">
-                  <div>
-                    <Wind /> Wiatr{" "}
-                    <b>{number(Math.hypot(center[1], center[2]))} km/h</b>
-                  </div>
-                  <div>
-                    <CloudRain /> Opady <b>{number(center[3])} mm/h</b>
-                  </div>
-                </div>
-              </>
-            )}
-            <p className="mt-6 text-sm text-slate-400">
-              {controls.camera.zoom < overviewZoom
-                ? "Przybliż mapę lub wybierz punkt, aby zobaczyć pomiary stacji IoT."
-                : "Brak pomiarów stacji IoT w tym widoku."}
-            </p>
-            <Button className="mt-4" onClick={() => controls.home()}>
-              Pokaż Europę
-            </Button>
-          </aside>
-        )}
+                <p>
+                  {t(
+                    "Czas w Warszawie. Smugi wskazują, dokąd wieje wiatr. Zmianę temperatury liczymy od początku przedziału.",
+                  )}
+                </p>
+              </details>
+            </footer>
+          </div>
+        </aside>
+        <section className="workspace" aria-label={t("Mapa obserwacji")}>
+          <WeatherMap
+            simulation={session.simulation}
+            controls={controls}
+            points={points}
+            selected={selected}
+            layer={layer}
+            setLayer={setLayer}
+            tiles={grid.tiles}
+            waitingForModel={grid.waiting}
+            select={(p) => select(p.path)}
+            isLoading={isLoading || grid.loading}
+          />
+          {warning && (
+            <div className="notice" role="status">
+              <CircleAlert size={16} />
+              {warning}
+            </div>
+          )}
+          <Timeline
+            times={times}
+            at={at}
+            live={data.live}
+            seek={seek}
+            minutes={minutes}
+            setMinutes={setMinutes}
+          />
+        </section>
       </main>
     </>
   );
 }
+
 const root = createRoot(document.getElementById("root")!);
 root.render(
-  <main>
-    <section>
-      <div className="m-4 h-full skeleton" />
-    </section>
-    <Skeleton />
-  </main>,
+  <header>
+    <Brand />
+  </header>,
 );
 connect()
-  .then((session) => root.render(<App session={session} />))
+  .then((session) =>
+    root.render(
+      <MotionConfig reducedMotion="user">
+        <App session={session} />
+      </MotionConfig>,
+    ),
+  )
   .catch(() =>
     root.render(
-      <p className="p-8">
-        Nie udało się otworzyć sesji.{" "}
-        <a className="underline" href="/">
-          Spróbuj ponownie
-        </a>
-      </p>,
+      <>
+        <header>
+          <Brand />
+        </header>
+        <div className="session-error" role="alert">
+          {t("Nie udało się otworzyć sesji.")}{" "}
+          <a className="underline" href="/">
+            {t("Spróbuj ponownie")}
+          </a>
+        </div>
+      </>,
     ),
   );

@@ -1,41 +1,42 @@
 import { latitude, mercX, mercY, wrap } from "./camera";
 import { resolution, type Tile, type Cell } from "./tiles";
-import { levelOf, value, type Layer, type Point } from "./weather";
+import { levelOf, ranges, value, type Layer, type Point } from "./weather";
 
 const colors = {
-  temperature: [
-    "#8646d0",
-    "#525cda",
-    "#288be6",
-    "#2fc2da",
-    "#37cf98",
-    "#d7dd55",
-    "#ff9443",
-    "#ea374d",
-    "#94165e",
-  ],
-  change: ["#2661ec", "#30b7ef", "#8eacc3", "#ff9845", "#ee304f"],
-  windSpeed: ["#28568f", "#20b5c5", "#81e1b4", "#fbca40", "#f26058", "#b42aad"],
-  rain: ["#2848ad", "#199bea", "#13e4cf", "#fee843", "#ff7734", "#f42890"],
+  temperature: ["#fafafa", "#181818"],
+  rain: ["#ffffff00", "#181818"],
+  change: ["#fafafa", "#181818"],
+  windSpeed: ["#fafafa", "#181818"],
 };
 export const gradient = (layer: Layer) =>
-  "linear-gradient(90deg," + colors[layer].join(",") + ")";
+  "linear-gradient(90deg in oklab," + colors[layer].join(",") + ")";
+
+// Sample in perceptual color space once, using the same stops as the legend.
+const palettes = new Map<Layer, Uint8ClampedArray>();
 function palette(layer: Layer) {
-  const c = colors[layer].map((hex) =>
-    [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)),
-  );
-  return Array.from({ length: 256 }, (_, i) => {
+  const cached = palettes.get(layer);
+  if (cached) return cached;
+  const c = colors[layer];
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 1;
+  const ctx = canvas.getContext("2d")!;
+  for (let i = 0; i < 256; i++) {
     const f = (i / 255) * (c.length - 1);
     const k = Math.min(c.length - 2, Math.floor(f));
-    return c[k].map((v, j) => v + (c[k + 1][j] - v) * (f - k));
-  });
+    ctx.fillStyle = `color-mix(in oklab, ${c[k]}, ${c[k + 1]} ${(f - k) * 100}%)`;
+    ctx.fillRect(i, 0, 1, 1);
+  }
+  const ramp = ctx.getImageData(0, 0, 256, 1).data;
+  palettes.set(layer, ramp);
+  return ramp;
 }
 function background(c: Cell, layer: Layer, previous?: Cell) {
   switch (layer) {
     case "temperature":
       return c[0];
     case "change":
-      return c[0] - (previous?.[0] ?? c[0]);
+      return previous ? c[0] - previous[0] : null;
     case "windSpeed":
       return Math.hypot(c[1], c[2]);
     case "rain":
@@ -67,7 +68,7 @@ function observations(tile: Tile, points: Point[], layer: Layer) {
   });
 }
 
-export const period = 3;
+export const period = 4;
 export type Trail = { path: [number, number][]; times: number[] };
 function trails(tile: Tile, wind: Float32Array) {
   const steps = resolution(tile);
@@ -75,10 +76,11 @@ function trails(tile: Tile, wind: Float32Array) {
   let seed = 1 + tile.x * 113 + tile.y * 313;
   const random = () =>
     (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
-  const count = tile.n === 1 ? 550 : 780;
+  const count = tile.n === 1 ? 440 : 580;
   for (let i = 0; i < count; i++) {
     let u = random(),
       v = random();
+    const phase = random() * period;
     const path: Trail["path"] = [];
     for (let j = 0; j <= 6; j++) {
       const k =
@@ -95,7 +97,6 @@ function trails(tile: Tile, wind: Float32Array) {
       if (u < 0 || v < 0 || u > 1 || v > 1) break;
     }
     if (path.length < 2) continue;
-    const phase = random() * period;
     // Two overlapping cycles keep the trailing segment visible at the seam.
     for (const start of [phase - period, phase])
       lines.push({
@@ -111,7 +112,6 @@ export function field(
   points: Point[],
   layer: Layer,
   particles: boolean,
-  range: [number, number],
 ) {
   const { x, y, n, model, baseline } = tile;
   const steps = resolution(tile);
@@ -127,7 +127,7 @@ export function field(
   const ctx = image.getContext("2d")!;
   const pixels = ctx.createImageData(size, size);
   const wind = new Float32Array(size * size * 2);
-  const [min, max] = range;
+  const [min, max] = ranges[layer];
   const ramp = palette(layer);
   for (let i = 0; i < size * size; i++) {
     const u = (i % size) / steps,
@@ -161,18 +161,18 @@ export function field(
       (total ? (east / total) * mix : 0) + (cell?.[1] ?? 0) * (1 - mix);
     wind[2 * i + 1] =
       (total ? (north / total) * mix : 0) + (cell?.[2] ?? 0) * (1 - mix);
-    if (!weight && !cell) continue;
+    const modelValue = cell ? background(cell, layer, baseline?.[i]) : null;
+    if (!weight && modelValue == null) continue;
     const sample = weight ? scalar / weight : 0;
-    const val = cell
-      ? background(cell, layer, baseline?.[i]) * (1 - coverage) +
-        sample * coverage
-      : sample;
+    const val =
+      modelValue == null
+        ? sample
+        : modelValue * (1 - coverage) + sample * coverage;
     const t = Math.max(0, Math.min(1, (val - min) / (max - min)));
-    pixels.data.set(ramp[Math.round(t * 255)], i * 4);
+    const offset = Math.round(t * 255) * 4;
+    for (let j = 0; j < 3; j++) pixels.data[i * 4 + j] = ramp[offset + j];
     pixels.data[i * 4 + 3] =
-      255 *
-      (cell ? 1 : coverage) *
-      (layer === "rain" ? Math.min(1, val * 1.6) : 1);
+      ramp[offset + 3] * (modelValue == null ? coverage : 1);
   }
   ctx.putImageData(pixels, 0, 0);
   return {

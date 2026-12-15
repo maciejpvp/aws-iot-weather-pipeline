@@ -1,4 +1,4 @@
-# WeatherIoT
+# Open Weather
 
 An interactive world weather map with 15,000 simulated sensors in 304 cities across 58 countries and territories, including 3,000 sensors in Poland. The React and TypeScript dashboard uses MapLibre GL JS through react-map-gl, OpenFreeMap, deck.gl, Tailwind CSS and shadcn/ui. Go runs the MQTT simulator and standalone preview. Shared Python Lambdas ingest, aggregate and serve the map on AWS and AWS Emulator. [Terraform](infra/) configures AWS. See [ARCHITECTURE.md](ARCHITECTURE.md) for the data model, assumptions and cost considerations.
 
@@ -14,12 +14,12 @@ npm --prefix web run build
 go run ./cmd/local
 ```
 
-Open [the map](http://127.0.0.1:3000). Restart an older Go server after upgrading the API. If port 3000 is busy, use `go run ./cmd/local -port 3100` and open [port 3100](http://127.0.0.1:3100). The preview fills the last hour from the same model used by the MQTT simulator. The standalone preview also simulates a global background field. Weather and street placements are synthetic. The AWS and MQTT views only display weather from reporting sensors. Use a WebGL 2 browser with internet access for the [OpenFreeMap](https://openfreemap.org/quick_start/) basemap.
+Open [the map](http://127.0.0.1:3000). Restart an older Go server after upgrading the API. If port 3000 is busy, use `go run ./cmd/local -port 3100` and open [port 3100](http://127.0.0.1:3100). The preview fills the last hour from the same model used by the MQTT simulator. The default local mock serves synthetic sensor history through the Lambda-compatible `/api/map` interface and draws bundled boundaries offline. It needs WebGL 2 and no AWS credentials. Append `?model=global` to opt into the additional synthetic background field. The deployed AWS view uses [OpenFreeMap](https://openfreemap.org/quick_start/) for the basemap.
 
-- Use **Świat** to fit the world and **Europa** to return. The target icon centres Poland. Scroll up to zoom in at the pointer, scroll down to zoom out, drag to pan, or pinch with two fingers. Click a marker or its label to inspect a location and use the details panel to zoom to the next level.
+- Use **Świat** to fit the world and **Europa** to return. The target icon centres Poland. Scroll up to zoom in at the pointer, scroll down to zoom out, drag to pan, or pinch with two fingers. Hover over a marker or area to preview its outline. Click a marker, label or mapped area to inspect a location and use the details panel to zoom to the next level.
 - Switch between temperature, precipitation in mm/h, temperature change and wind speed. The right-hand controls independently toggle shading, animated wind and IoT markers. Wind trails point downwind and use a visual speed scale. The animation starts paused if the browser requests reduced motion.
-- Try **Niemcy → Berlin → Sektor 1 → Ulica 1 → station** or **Polska → Warszawa → Śródmieście → Marszałkowska → station**. The map loads the areas that enter the viewport. The selector includes places hidden to prevent label collisions. A loading skeleton appears while details arrive.
-- Scrub the timeline, step through samples, or play the last 15, 30 or 60 minutes. Click the temperature chart to inspect a time. **Na żywo** returns to the latest observation. The selected timestamp stays in place while zooming.
+- Try **Niemcy → Berlin → Sektor 1 → Ulica 1 → station** or **Polska → Warszawa → Śródmieście → Marszałkowska → station**. The map loads the areas that enter the viewport. The selector includes places hidden to prevent label collisions. The inspector keeps existing observations visible while more detailed measurements load. On mobile, use **Szczegóły pomiaru** to collapse or expand the inspector.
+- Scrub the timeline, step through samples, or play the last 15, 30 or 60 minutes. Click the temperature chart to inspect a time. **Na żywo** returns to the latest observation. The historical window stays fixed while zooming and receiving background updates. The color scale for each layer stays fixed across regions and zoom levels.
 - **Zmiana** compares the selected frame with the start of the displayed interval. The panel highlights wind alignment with warming at another site. It cannot establish how heat travelled.
 - For hot reload run `npm --prefix web run dev` alongside the Go server. Vite proxies `/api` to loopback.
 

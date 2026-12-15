@@ -52,6 +52,6 @@ func Run(port int, handler http.Handler, refresh func(time.Time)) error {
 		}
 	}()
 	server := http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", port), Handler: handler, ReadHeaderTimeout: 5 * time.Second}
-	log.Print("WeatherIoT http://", server.Addr)
+	log.Print("Open Weather http://", server.Addr)
 	return server.ListenAndServe()
 }
