@@ -88,8 +88,8 @@ resource "aws_lambda_function" "weather" {
   filename         = "${path.module}/../bin/${each.key}.zip"
   source_code_hash = filebase64sha256("${path.module}/../bin/${each.key}.zip")
 
-  handler       = "bootstrap"
-  runtime       = "provided.al2023"
+  handler       = "${each.key}.handler"
+  runtime       = "python3.13"
   architectures = ["arm64"]
   memory_size   = each.value.memory_size
   timeout       = each.value.timeout

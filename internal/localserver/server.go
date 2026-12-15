@@ -8,27 +8,17 @@ import (
 	"net/http"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	"weatheriot/internal/api"
-	"weatheriot/internal/store"
-	"weatheriot/internal/weather"
 )
 
-type Recorder interface {
-	Record(context.Context, store.RawObservation) error
-}
-
-// Handler enables the synthetic field only in the standalone, read-only demo.
-func Handler(reader api.Reader, writer Recorder, files http.FileSystem) http.Handler {
+func Handler(reader api.Reader, files http.FileSystem) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/map", serveMap(reader))
-	mux.HandleFunc("GET /api/config", serveConfig(writer == nil))
-	if writer == nil {
-		mux.HandleFunc("GET /api/field", serveField)
-	} else {
-		mux.HandleFunc("POST /readings", receiver(writer))
-	}
+	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]bool{"simulation": true, "globalModel": true})
+	})
+	mux.HandleFunc("GET /api/field", serveField)
 	mux.Handle("GET /", http.FileServer(files))
 	return mux
 }
@@ -47,62 +37,17 @@ func serveMap(reader api.Reader) http.HandlerFunc {
 	}
 }
 
-func serveConfig(globalModel bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]bool{"simulation": true, "globalModel": globalModel})
-	}
-}
-
-func receiver(db Recorder) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		var batch []json.RawMessage
-		if r.Header.Get("Content-Type") != "application/json" || json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&batch) != nil {
-			http.Error(w, "invalid batch", 400)
-			return
-		}
-		var writes errgroup.Group
-		writes.SetLimit(8)
-		for _, data := range batch {
-			now := time.Now()
-			reading, err := weather.Decode(data)
-			if err == nil {
-				err = reading.ValidateAt(now)
-			}
-			if err != nil {
-				log.Printf("Ignoring reading: %v", err)
-				continue
-			}
-			observation := store.RawObservation{Reading: reading}
-			writes.Go(func() error { return db.Record(r.Context(), observation) })
-		}
-		if err := writes.Wait(); err != nil {
-			log.Print(err)
-			http.Error(w, "write failed", 500)
-			return
-		}
-		w.WriteHeader(204)
-	}
-}
-
-func Run(port int, handler http.Handler, refresh func(context.Context, time.Time) error) error {
+func Run(port int, handler http.Handler, refresh func(time.Time)) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	update := func() {
-		deadline, stop := context.WithTimeout(ctx, 55*time.Second)
-		defer stop()
-		if err := refresh(deadline, time.Now()); err != nil {
-			log.Print(err)
-		}
-	}
-	update()
+	refresh(time.Now())
 	go func() {
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(time.Until(time.Now().Truncate(time.Minute).Add(time.Minute))):
-				update()
+				refresh(time.Now())
 			}
 		}
 	}()

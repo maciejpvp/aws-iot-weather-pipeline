@@ -9,6 +9,25 @@ export async function connect() {
       headers: async () => ({}) as HeadersInit,
     };
   const { authority, clientId, domain } = config;
+  // The emulator issues Cognito JWTs but has no hosted sign-in page.
+  if (
+    location.hostname === "127.0.0.1" &&
+    authority?.startsWith("https://127.0.0.1:")
+  ) {
+    const token = new URLSearchParams(location.hash.slice(1)).get("token");
+    if (token) {
+      history.replaceState(null, "", "/");
+      sessionStorage.setItem("viewer", token);
+    }
+    const jwt = sessionStorage.getItem("viewer");
+    if (!jwt) throw new Error("Otwórz prywatny link z local-deploy.sh.");
+    return {
+      simulation: true,
+      globalModel: false,
+      headers: async () =>
+        ({ "X-Weather-Token": "Bearer " + jwt }) as HeadersInit,
+    };
+  }
   const redirect = location.origin + "/";
   const manager = new UserManager({
     authority,

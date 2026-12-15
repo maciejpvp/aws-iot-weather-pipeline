@@ -168,7 +168,7 @@ def verify(browser, width, height, output):
 
 
 def verify_sensors_only(browser):
-    """Use the relay configuration and simulate older gauges without rainfall."""
+    """Use the sensor-only configuration and simulate older gauges without rainfall."""
     page = browser.new_page(viewport={"width": 900, "height": 720})
     fields, errors = [], []
     page.on("pageerror", lambda error: errors.append(str(error)))

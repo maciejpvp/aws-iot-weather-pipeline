@@ -1,23 +1,44 @@
 # Local development
 
-For a standalone demonstration use [the quick start](../README.md#try-the-map-without-aws). For MQTT integration on Linux install AWS Emulator, AWS CLI v2, Terraform 1.10–1.x, Python 3.10+, uv, Go 1.24+, Node 22.12+ and npm. Run from the repository root.
+For a standalone demonstration use [the quick start](../README.md#try-the-map-without-aws). For the deployed application on Linux install AWS Emulator, AWS CLI v2, Terraform 1.10–1.x, Python 3.10+, uv, Go 1.24+, Node 22.12+ and npm. Run from the repository root. No AWS profile is needed.
 
 ```sh
-./local-deploy.sh --plan                   # isolated emulator plan only
-./local-deploy.sh                          # apply locally and start 15,000 European stations
-STATIONS=500 INTERVAL=90 ./local-deploy.sh # alternative smaller session
-./local-deploy.sh --no-sim                 # start without publisher
-./local-deploy.sh --publish --once          # another terminal, with --no-sim running
-./local-deploy.sh --stop
+./local-deploy.sh --plan                     # isolated emulator plan only
+./local-deploy.sh --no-sim                   # leave running in terminal A
+STATIONS=3 ./local-deploy.sh --publish --once # terminal B, one small fleet sweep
+STATIONS=50 INTERVAL=90 ./local-deploy.sh --publish  # Ctrl+C stops only this publisher
+./local-deploy.sh --stop                     # discard the session
 ```
 
-Open [the map](http://127.0.0.1:3000). Allow for the first relay batch, one minute of aggregation and a browser refresh. Use WebGL 2 and internet access for OpenFreeMap. The emulator builds history as observations arrive. The global weather simulation is exclusive to the standalone preview. A station ages out of the current view after five minutes without a fresh reading. Its previous readings stay on the timeline for up to one hour. Keep one publisher per session because the gateway has a fixed client ID. Use Ctrl+C or `--stop` to discard the private session. The Python environment remains in ignored `.local/`.
+Open the **complete private link** printed in terminal A. The dashboard starts empty. Allow a minute for EventBridge and up to 30 seconds for the next browser poll. A station ages out of the current view after five minutes. Earlier observations remain on the timeline for up to one hour. Only the standalone demo generates historical data and a global field. Use WebGL 2 and internet access for the OpenFreeMap basemap.
 
-[launch.py](launch.py) owns the subprocesses. [run.py](run.py) creates a disposable home, checks for emulator account 000000000000 and assembles a fresh Terraform root from an explicit list of shared files. It uses [loopback provider settings](providers.tf) and [local IoT routing](routing.tf). The [AWS rule](../infra/routing.tf) and local rule share the [MQTT projection](../infra/iot.tf), DynamoDB schema and archive. When adding a shared Terraform file, include it in `terraform_root`.
+Alternatively, `STATIONS=50 ./local-deploy.sh` starts the emulator and a separate simulator process together. The default fleet has 15,000 sensors. Start small when testing Lambda throughput. Keep one publisher per session because the fleet uses one mTLS certificate and MQTT client ID `weather-fleet`. The client sends QoS 1 messages to `weather/{city}/{stationId}/telemetry`. To run the same client directly while `--no-sim` is active, use
 
-[relay.py](relay.py) forwards IoT rule output from S3 staging to the local Go receiver and to Firehose. Successful deliveries are deleted from staging. Retries can duplicate archive records. The standalone preview requires none of these services.
+```sh
+s=.local/session
+go run ./cmd/weather-sim -fleet -count 3 -once \
+  -endpoint "$(python3 -c 'import json; print(json.load(open(".local/session/outputs.json"))["mqtt_endpoint"])')" \
+  -cert "$s/fleet.crt" -key "$s/fleet.key" -ca "$s"/.aws/emulator/*/ca.pem
+```
 
-The Go server executes the same DynamoDB queries, aggregation and page handler as the Lambdas. It substitutes a timer for EventBridge and local HTTP for API Gateway. Local access is anonymous. Do not expose port 3000 externally. The dedicated fleet certificate tests one connection with many sensors. Verify individual device policies, Cognito, Lambda invocation and IAM separately in AWS.
+Ctrl+C in terminal A or `--stop` stops the launcher’s children and removes the private session, including Terraform state, certificates, token, ZIPs and logs. A separately launched continuous publisher can be stopped with Ctrl+C in its own terminal. The Python environment remains in ignored `.local/venv`.
+
+## TLS and API access
+
+CloudFront serves HTTPS on a dedicated random loopback port. Open the launcher’s private link. In `.local/session/outputs.json`, `website_url` points to CloudFront and `api_url` points directly to API Gateway. CloudFront reads the Vite build from a private S3 bucket and proxies `/api/*` to the HTTP API without caching. No local web server or Vite process runs alongside the emulator.
+
+The emulator generates a new CA for every session. Use the printed CA file in a temporary browser profile or verify the local certificate before accepting a browser exception for that loopback address. The private link carries a 24-hour Cognito access token in the URL fragment. The dashboard moves it into the tab’s session storage and removes the fragment. Reopen the full link in new tabs. Restart the disposable session after expiry. Keep the link and terminal output private.
+
+```sh
+s=.local/session
+url=$(python3 -c 'import json; print(json.load(open(".local/session/outputs.json"))["website_url"])')
+curl --cacert "$s"/.aws/emulator/*/ca.pem "$url/api/config"
+curl --cacert "$s"/.aws/emulator/*/ca.pem -i "$url/api/map"   # 401
+printf 'X-Weather-Token: Bearer %s\n' "$(cat "$s/access.token")" | \
+  curl --cacert "$s"/.aws/emulator/*/ca.pem -H @- "$url/api/map?history=1"
+```
+
+[launch.py](launch.py) builds the simulator and runs [the shared builder](../scripts/build.py) into the session directory. [run.py](run.py) checks STS for account `000000000000` and assembles an isolated root from an explicit list of [infra](../infra/) files. The [provider](providers.tf) pins services to loopback and restricts the account. [Local overrides](emulator.tf) only change Cognito and JWT settings. [Local routing](routing.tf) supplies the archive switch and staging write permission for the [shared rule](../infra/routing.tf). Add new shared Terraform files to `terraform_root`.
 
 ## Simulation
 
@@ -30,12 +51,29 @@ The [Go model](../internal/simulate/simulate.go) combines seasonal and daily tem
 ## Verification
 
 ```sh
-python3 local/check_store.py  # isolated DynamoDB test, no Terraform
-python3 scripts/check_map.py # requires running standalone demo, Python Playwright and Chromium
-./local-deploy.sh --test     # separate two-certificate archive test with local Terraform apply
-./local-deploy.sh --native   # archive probe without relay
+python3 -m unittest discover -s cmd/lambda
+python3 local/check_store.py  # disposable DynamoDB table, no Terraform
+python3 scripts/check_map.py  # running standalone demo, Python Playwright and Chromium
+./local-deploy.sh --test      # fresh emulator, two device certificates, both paths
+./local-deploy.sh --native    # same test without staging, fails on 1.0.1046
 ```
 
-The database test exercises duplicate writes, ordered history, incremental reads, batch publishing, pagination and a full 15,000-device snapshot with a Berlin street lookup. The browser check tests delayed responses, playback, layer switches, visible tiles, marker selection, wheel zoom, dragging, pinch and address navigation on desktop and mobile. A mocked relay configuration verifies that missing rain gauges remain distinguishable from dry conditions and no global weather requests are made. Set MAP_URL to use a different local port. Screenshots go to /tmp by default. The archive test checks MQTT identities in Athena, Parquet markers and malformed records in the error prefix.
+[The integration test](check.py) compares S3 objects and files served by CloudFront with the Vite build, verifies that API Gateway returns 404 for static files, checks the issuer, client and JWT enforcement, then publishes two identifiable readings via MQTT. It checks full raw observations in DynamoDB, waits for scheduled snapshots and checks station timestamps, temperature and rain through authenticated API Gateway requests. It also checks the IoT projection, Parquet markers, the malformed-record prefix and both event IDs and topic identities in Athena. It never directly invokes the Lambdas.
 
-The original integration probes on AWS Emulator 1.0.1046 found no delivery for native IoT → Firehose, incomplete IoT policy enforcement, and failed internal S3 writes with the SecureTransport deny. The emulator uses the staging relay and omits the two S3 deny policies. Clients still use verified TLS. Recheck the native probe after emulator upgrades.
+The database test exercises duplicate writes, conditional manifest updates, history, pagination and a full 15,000-device snapshot with a Berlin street lookup. It measures no MQTT throughput. The standalone browser check covers navigation, playback, layers and mobile gestures. A simulated sensor-only configuration verifies missing rain gauges and absence of global field requests.
+
+### AWS Emulator 1.0.1046 probes
+
+The following results were observed on Linux with authentication enabled, build `b781565`, on 2026-12-15. Repeat the probes after upgrading.
+
+| Connection or feature | Observation and local treatment |
+|---|---|
+| Lambda runtime | Invocation of `provided.al2023` returned `InvalidRuntimeException`. A packaged executable could not run, and the Lambda HTTP client rejected a loopback Runtime Interface Emulator invocation URL as an unknown service. Both targets use the same Python 3.13 handlers and Vite assets. |
+| IoT → Lambda → DynamoDB | Native. The rule invoked ingest and both projected observations appeared under `RAW#`. A write outside the permitted key prefix was denied. |
+| EventBridge → Lambda | Native. Scheduled events invoked aggregate and advanced the manifest without any launcher timer. |
+| CloudFront → S3 | Native. Signed requests served HTML and assets with the SecureTransport deny enabled. Anonymous S3 access to `index.html` returned 403. With UseOriginCacheControlHeaders, module requests carrying the browser’s `Origin` header failed with 403 `InvalidAccessKeyId`. CachingOptimized served the same files successfully. The integration test sends this header on asset requests. |
+| CloudFront → API Gateway → Lambda | Native routing for configuration, history and map pages. CloudFront stripped `Authorization` from GETs even with AllViewerExceptHostHeader, causing 401. The same JWT in `X-Weather-Token` returned 200. This header and the matching authorizer identity source apply only to the emulator. AWS uses `Authorization`. |
+| Cognito and JWT | Native pool, user, token and JWT validation. Missing and malformed tokens returned 401. The advertised hosted authorization URL returned 404 `UnknownService`. Password login issued only `aws.cognito.signin.user.admin`, rejected with 403 by the AWS route’s `openid` requirement. The emulator alone accepts the password-flow scope. This leaves hosted sign-in, PKCE, refresh and logout untested. |
+| IoT device policies | Two separate certificates worked. A Warsaw certificate also delivered a Gdańsk-topic message to ingest. Do not infer topic isolation from this emulator. |
+| IoT → Firehose | The native rule produced no telemetry after 136 seconds, while a malformed record submitted directly to Firehose reached the error prefix. The rule stages only the archive copy in `relay/`. [relay.py](relay.py) forwards projected bytes via PutRecordBatch and removes acknowledged keys. Retries can duplicate archive rows. |
+| Firehose → S3 and Athena | Conversion and queries work natively. With the AWS SecureTransport deny applied, Firehose logged rejected writes and Athena failed to write query results. The local telemetry and query results buckets omit those two policies. Clients still verify TLS. The AWS root keeps both policies, native Firehose delivery, IAM conditions and hosted Cognito login. |

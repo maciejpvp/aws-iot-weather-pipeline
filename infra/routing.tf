@@ -16,9 +16,21 @@ resource "aws_iot_topic_rule" "weather" {
     function_arn = aws_lambda_function.weather["ingest"].arn
   }
 
-  firehose {
-    delivery_stream_name = aws_kinesis_firehose_delivery_stream.weather.name
-    role_arn             = aws_iam_role.rule.arn
+  dynamic "firehose" {
+    for_each = local.archive_staging ? [] : [1]
+    content {
+      delivery_stream_name = aws_kinesis_firehose_delivery_stream.weather.name
+      role_arn             = aws_iam_role.rule.arn
+    }
+  }
+
+  dynamic "s3" {
+    for_each = local.archive_staging ? [1] : []
+    content {
+      bucket_name = aws_s3_bucket.lake["telemetry"].bucket
+      key         = "relay/$${event_id}"
+      role_arn    = aws_iam_role.rule.arn
+    }
   }
 
   error_action {

@@ -1,6 +1,6 @@
 # WeatherIoT
 
-An interactive world weather map with 15,000 simulated sensors in 304 cities across 58 countries and territories, including 3,000 sensors in Poland. The React and TypeScript dashboard uses MapLibre GL JS through react-map-gl, OpenFreeMap, deck.gl, Tailwind CSS and shadcn/ui. Go handles MQTT simulation, aggregation and the HTTP API. [Terraform](infra/) configures AWS. See [ARCHITECTURE.md](ARCHITECTURE.md) for the data model, assumptions and cost considerations.
+An interactive world weather map with 15,000 simulated sensors in 304 cities across 58 countries and territories, including 3,000 sensors in Poland. The React and TypeScript dashboard uses MapLibre GL JS through react-map-gl, OpenFreeMap, deck.gl, Tailwind CSS and shadcn/ui. Go runs the MQTT simulator and standalone preview. Shared Python Lambdas ingest, aggregate and serve the map on AWS and AWS Emulator. [Terraform](infra/) configures AWS. See [ARCHITECTURE.md](ARCHITECTURE.md) for the data model, assumptions and cost considerations.
 
 The [interactive Laytrace report](docs/infrastructure/laytrace.html) shows an offline Terraform plan generated from the AWS configuration with an empty state and example inputs. Download the HTML and open it in a browser. The plan does not reflect deployed AWS resources.
 
@@ -23,7 +23,19 @@ Open [the map](http://127.0.0.1:3000). Restart an older Go server after upgradin
 - **Zmiana** compares the selected frame with the start of the displayed interval. The panel highlights wind alignment with warming at another site. It cannot establish how heat travelled.
 - For hot reload run `npm --prefix web run dev` alongside the Go server. Vite proxies `/api` to loopback.
 
-For the MQTT, AWS Emulator, DynamoDB, Firehose and Athena workflow see [local development](local/README.md). The local preview and emulator both bind to port 3000. Stop one before starting the other.
+## Run the deployed application on AWS Emulator
+
+On Linux, install the [local prerequisites](local/README.md) and run these commands from the repository root.
+
+```sh
+./local-deploy.sh --no-sim                       # keep this terminal running
+STATIONS=3 ./local-deploy.sh --publish --once   # in another terminal
+./local-deploy.sh --stop                        # discard the session when finished
+```
+
+Open the **full private HTTPS link** printed by the launcher. It points to CloudFront on a random loopback port and includes the disposable viewer’s Cognito JWT in the URL fragment. Keep the link private. The emulator generates a session CA, so a browser may show a certificate warning. See [TLS and API access](local/README.md#tls-and-api-access). Allow a minute for EventBridge and up to 30 seconds for the dashboard poll. The dashboard starts with an empty history. Port 3000 is only used by the standalone preview.
+
+The same Terraform definitions deploy all three Lambdas, a private S3 site behind CloudFront, API Gateway, Cognito, IoT, EventBridge, DynamoDB and the archive. On emulator 1.0.1046 the archive uses an S3 staging relay to Firehose and login uses Cognito password authentication. See the [integration results and limits](local/README.md#verification) for the other differences. Run `./local-deploy.sh --test` for a disposable two-certificate end-to-end check.
 
 ## Simulator
 
@@ -46,11 +58,12 @@ On AWS, use a unique active regional IoT certificate for each device. Keep keys 
 
 ## Build and validate
 
-The Python builder bundles the site with the API Lambda and writes three Linux/arm64 ZIPs under ignored `bin/`. Run it before Terraform plans and tests, including after changes to Go or the site. Python 3.10+ and Terraform 1.10–1.x are required.
+The builder writes the Vite site to `bin/site/` and three separate Python 3.13 Lambda ZIPs under ignored `bin/`. Terraform uploads the site to S3. Rebuild before Terraform plans and tests, especially when replacing older Go archives. The Lambda runtime supplies boto3. Python 3.10+ and Terraform 1.10–1.x are required.
 
 ```sh
 go test ./...
 go vet ./...
+python3 -m unittest discover -s cmd/lambda
 npm --prefix web ci
 python3 scripts/build.py
 terraform -chdir=infra init -lockfile=readonly
@@ -78,4 +91,4 @@ The `default` workspace maps to dev. The only other supported workspace is `prod
 
 Treat `stations` as the complete device inventory. Omitting it defaults to an empty map and can plan removal of every managed thing, policy and certificate attachment. The certificates themselves are managed outside Terraform. On an existing installation, remove obsolete workspace administration inputs from private tfvars and inspect all planned deletions before approval.
 
-After deployment, invite users in the Cognito pool identified by `viewer_pool_id` and open `website_url`. Confirm the SNS email subscription. Verify anonymous map requests return 401, sign in, publish two authorized station events, and verify both data paths. Allow several refresh cycles to build a timeline. Check rejected topics, IAM restrictions, alarm delivery and actual DynamoDB consumption in AWS.
+After deployment, invite users in the Cognito pool identified by `viewer_pool_id` and open `website_url` (CloudFront). The `api_url` output points to the HTTP API, which only serves `GET /api/config` and `GET /api/map`. Confirm the SNS email subscription. Verify anonymous map requests return 401, sign in, publish two authorized station events, and verify both data paths. Allow several refresh cycles to build a timeline. Check rejected topics, IAM restrictions, alarm delivery and actual DynamoDB consumption in AWS.

@@ -13,18 +13,24 @@ provider "aws" {
   s3_use_path_style   = true
   default_tags { tags = local.tags }
   endpoints {
-    dynamodb   = local.endpoint
-    iot        = local.endpoint
-    firehose   = local.endpoint
-    glue       = local.endpoint
-    iam        = local.endpoint
-    sts        = local.endpoint
-    s3         = local.endpoint
-    athena     = local.endpoint
-    sns        = local.endpoint
-    budgets    = local.endpoint
-    cloudwatch = local.endpoint
-    logs       = local.endpoint
+    cloudfront   = local.endpoint
+    lambda       = local.endpoint
+    apigatewayv2 = local.endpoint
+    apigateway   = local.endpoint
+    cognitoidp   = local.endpoint
+    events       = local.endpoint
+    dynamodb     = local.endpoint
+    iot          = local.endpoint
+    firehose     = local.endpoint
+    glue         = local.endpoint
+    iam          = local.endpoint
+    sts          = local.endpoint
+    s3           = local.endpoint
+    athena       = local.endpoint
+    sns          = local.endpoint
+    budgets      = local.endpoint
+    cloudwatch   = local.endpoint
+    logs         = local.endpoint
   }
 }
 
@@ -57,3 +63,5 @@ resource "aws_iot_policy_attachment" "fleet" {
 }
 
 output "map_table" { value = aws_dynamodb_table.weather.name }
+output "viewer_client_id" { value = aws_cognito_user_pool_client.web.id }
+output "website_bucket" { value = aws_s3_bucket.website.bucket }

@@ -118,6 +118,13 @@ run "reject_wrong_region" {
 run "map" {
   command = plan
   assert {
+    condition = alltrue([
+      for name, function in aws_lambda_function.weather :
+      function.runtime == "python3.13" && function.handler == "${name}.handler"
+    ])
+    error_message = "Both deployments must use the packaged Python entry points."
+  }
+  assert {
     condition = (
       aws_lambda_function.weather["aggregate"].memory_size == 1024 &&
       aws_lambda_function.weather["aggregate"].timeout == 55 &&
@@ -141,9 +148,10 @@ run "map" {
   assert {
     condition = (
       aws_apigatewayv2_route.map.authorization_type == "JWT" &&
+      one(aws_apigatewayv2_authorizer.viewers.identity_sources) == "$request.header.Authorization" &&
       aws_apigatewayv2_route.map.route_key == "GET /api/map" &&
       one(aws_apigatewayv2_route.map.authorization_scopes) == "openid" &&
-      keys(aws_apigatewayv2_route.assets) == ["GET /", "GET /api/config", "GET /assets/{file}"] &&
+      aws_apigatewayv2_route.config.route_key == "GET /api/config" &&
       aws_cognito_user_pool.viewers.admin_create_user_config[0].allow_admin_create_user_only
     )
     error_message = "Only invited viewers can read the map."
@@ -159,5 +167,32 @@ run "map" {
       api = { "MAP#*" = ["dynamodb:GetItem", "dynamodb:BatchGetItem"] }
     }
     error_message = "Only ingest can write raw readings. Only aggregate can publish map pages and advance the manifest."
+  }
+}
+
+run "website" {
+  command = plan
+  assert {
+    condition = (
+      aws_s3_bucket_public_access_block.website.block_public_acls &&
+      aws_s3_bucket_public_access_block.website.ignore_public_acls &&
+      aws_s3_bucket_public_access_block.website.block_public_policy &&
+      aws_s3_bucket_public_access_block.website.restrict_public_buckets &&
+      aws_cloudfront_origin_access_control.website.signing_behavior == "always" &&
+      aws_cloudfront_distribution.website.default_root_object == aws_s3_object.index.key &&
+      aws_cloudfront_distribution.website.default_cache_behavior[0].target_origin_id == "site" &&
+      aws_s3_object.index.cache_control == "no-cache" &&
+      length(aws_s3_object.assets) > 0
+    )
+    error_message = "Serve the Vite build from a private S3 origin with signed CloudFront requests."
+  }
+  assert {
+    condition = (
+      one(aws_cloudfront_distribution.website.ordered_cache_behavior).path_pattern == "/api/*" &&
+      one(aws_cloudfront_distribution.website.ordered_cache_behavior).target_origin_id == "api" &&
+      one(aws_cloudfront_distribution.website.ordered_cache_behavior).cache_policy_id == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" &&
+      one(aws_cloudfront_distribution.website.ordered_cache_behavior).origin_request_policy_id == "b689b0a8-53d0-40ab-baf2-68738e2966ac"
+    )
+    error_message = "Forward API requests with JWT and query strings, without caching."
   }
 }

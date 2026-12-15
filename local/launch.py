@@ -1,18 +1,17 @@
-"""Own the lifetime of one private emulator, relay, map server and optional fleet."""
+"""Own the lifetime of one private emulator, archive relay and optional fleet."""
 import argparse
-from contextlib import ExitStack
-from http.client import HTTPConnection
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import signal
 import subprocess
 import tempfile
 import time
+from contextlib import ExitStack
+from pathlib import Path
 
-from run import ROOT, deploy
+from run import ROOT, deploy, environment, get
 
 TOOLS = ROOT / ".local"
 SESSION = TOOLS / "session"
@@ -54,23 +53,6 @@ def terminate(proc):
             proc.wait()
 
 
-def wait_for_map(proc):
-    for _ in range(120):
-        if proc.poll() is not None:
-            break
-        conn = HTTPConnection("127.0.0.1", 3000, timeout=1)
-        try:
-            conn.request("GET", "/api/config")
-            if conn.getresponse().status == 200:
-                return
-        except OSError:
-            pass
-        finally:
-            conn.close()
-        time.sleep(.5)
-    raise RuntimeError("Map server failed to start")
-
-
 def run(args, home, stack):
     processes = []
 
@@ -85,10 +67,9 @@ def run(args, home, stack):
             subprocess.run(["uv", "venv", PYTHON.parents[1]], check=True)
         subprocess.run(["uv", "pip", "install", "--python", PYTHON, "-r", "local/requirements.txt"], check=True)
         subprocess.run(["go", "build", "-o", home / "sim", "./cmd/weather-sim"], check=True)
-    if home == SESSION:
-        subprocess.run(["npm", "--prefix", "web", "ci", "--no-audit", "--no-fund"], check=True)
-        subprocess.run(["npm", "--prefix", "web", "run", "build"], check=True)
-        subprocess.run(["go", "build", "-o", home / "map", "./cmd/local"], check=True)
+    subprocess.run(["npm", "--prefix", "web", "ci", "--no-audit", "--no-fund"], check=True)
+    subprocess.run(["python3", "scripts/build.py", "--out", home / "bin"], check=True)
+    subprocess.run(["aws-emulator", "--version"], check=True)
 
     log = stack.enter_context((home / "emulator.log").open("w"))
     start(["aws-emulator", "--port", "0", "--bind", "127.0.0.1", "--telemetry", "off", "--auth", "on"],
@@ -100,12 +81,19 @@ def run(args, home, stack):
         subprocess.run([PYTHON, "local/check.py", home, "--test" if args.test else "--native"], check=True)
         return
 
-    deploy(home)
-    wait_for_map(start([PYTHON, "local/run.py", home, "--serve"]))
+    outputs = deploy(home)
+    subprocess.run([PYTHON, "local/run.py", home], check=True)
+    token = (home / "access.token").read_text()
+    get(home, outputs, "/")
+    get(home, outputs, "/api/config")
+    get(home, outputs, "/api/map?history=1", token)
     start([PYTHON, "local/relay.py", home])
     if not args.no_sim:
         start(publisher(False))
-    print("WeatherIoT  http://127.0.0.1:3000  ·  Ctrl+C discards this session.", flush=True)
+    print("MQTT:", outputs["mqtt_endpoint"], " CA:", environment(home)["AWS_CA_BUNDLE"])
+    print("Private dashboard link (contains a session token):", flush=True)
+    print(outputs["website_url"] + "/#token=" + token, flush=True)
+    print("Ctrl+C discards this session.", flush=True)
     while all(proc.poll() is None for proc in processes):
         time.sleep(.5)
     raise RuntimeError("A local service stopped")

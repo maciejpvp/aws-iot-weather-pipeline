@@ -1,14 +1,12 @@
 """Forward the IoT rule's projected bytes until the emulator supports its Firehose action."""
-from concurrent.futures import ThreadPoolExecutor
-from http.client import HTTPConnection
 import json
 import os
-from pathlib import Path
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import boto3
-
 from run import environment
 
 
@@ -35,15 +33,6 @@ def relay(home, once=False):
                 time.sleep(1)
                 continue
             records = list(pool.map(fetch, keys))
-            if not once:
-                conn = HTTPConnection("127.0.0.1", 3000, timeout=60)
-                try:
-                    body = b"[" + b",".join(row["Data"] for row in records) + b"]"
-                    conn.request("POST", "/readings", body, {"Content-Type": "application/json"})
-                    if conn.getresponse().status != 204:
-                        raise RuntimeError("Local map ingestion failed")
-                finally:
-                    conn.close()
             result = firehose.put_record_batch(DeliveryStreamName=outputs["stream"], Records=records)
             delivered = [{"Key": key} for key, row in zip(keys, result["RequestResponses"])
                          if "RecordId" in row]
@@ -53,6 +42,8 @@ def relay(home, once=False):
                     raise RuntimeError(removed["Errors"][0])
             print(f"Relayed {len(delivered)} measurements to Firehose", flush=True)
             if result["FailedPutCount"]:
+                if once:
+                    raise RuntimeError("Firehose rejected staged records")
                 time.sleep(2)
 
 

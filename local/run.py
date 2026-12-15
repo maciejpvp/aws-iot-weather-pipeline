@@ -1,11 +1,13 @@
 """Apply the shared Terraform resources to a dedicated running AWS Emulator."""
 import json
 import os
-from pathlib import Path
 import re
+import secrets
+import ssl
 import subprocess
-import sys
 import time
+from pathlib import Path
+from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 INFRA = ROOT / "infra"
@@ -41,11 +43,13 @@ def terraform_root(home):
     work.mkdir(exist_ok=True)
     # New AWS-only resources and backends must never enter the emulator by default.
     shared = ("main.tf", "versions.tf", "variables.tf", "iot.tf", "firehose.tf",
-              "storage.tf", "glue.tf", "athena.tf", "current.sql", "dynamodb.tf", "observability.tf")
-    for folder, files in ((INFRA, shared), (ROOT / "local", ("providers.tf", "routing.tf"))):
-        for name in files:
-            if not (work / name).exists():
-                (work / name).symlink_to(folder / name)
+              "storage.tf", "glue.tf", "athena.tf", "current.sql", "dynamodb.tf", "observability.tf",
+              "api.tf", "map.tf", "routing.tf", "website.tf")
+    for name in shared:
+        (work / name).symlink_to(INFRA / name)
+    for name, source in (("providers.tf", "providers.tf"), ("archive.tf", "routing.tf"),
+                         ("override.tf", "emulator.tf")):
+        (work / name).symlink_to(ROOT / "local" / source)
     (work/".terraform.lock.hcl").write_bytes((INFRA/".terraform.lock.hcl").read_bytes())
     return work
 
@@ -94,13 +98,44 @@ def deploy(home, devices=None, native=False, plan_only=False):
         ["terraform", "output", "-json"], cwd=work, env=env)).items()}
     if not re.fullmatch(r"127\.0\.0\.1:[0-9]+", outputs["mqtt_endpoint"]):
         raise RuntimeError("Expected a loopback MQTT broker")
-    (home/"outputs.json").write_text(json.dumps(outputs))
+    if not re.fullmatch(r"https://127\.0\.0\.1:[0-9]+", outputs["website_url"]):
+        raise RuntimeError("Expected a loopback CloudFront distribution")
+    if not re.fullmatch(r"https://127\.0\.0\.1:[0-9]+/_aws/execute-api/[a-z0-9]+", outputs["api_url"]):
+        raise RuntimeError("Expected a loopback API Gateway endpoint")
+    (home / "outputs.json").write_text(json.dumps(outputs))
     return outputs
 
 
+def sign_in(home, outputs):
+    # Only the ephemeral emulator user signs in without a hosted UI.
+    import boto3
+    env = environment(home)
+    os.environ.clear()
+    os.environ.update(env)
+    cognito = boto3.client("cognito-idp", endpoint_url=env["AWS_ENDPOINT_URL"])
+    user = dict(UserPoolId=outputs["viewer_pool_id"], Username="viewer")
+    password = secrets.token_urlsafe(24) + "aA1!"
+    cognito.admin_create_user(**user, MessageAction="SUPPRESS")
+    cognito.admin_set_user_password(**user, Password=password, Permanent=True)
+    result = cognito.initiate_auth(ClientId=outputs["viewer_client_id"], AuthFlow="USER_PASSWORD_AUTH",
+                                   AuthParameters={"USERNAME": user["Username"], "PASSWORD": password})
+    token = result["AuthenticationResult"]["AccessToken"]
+    (home / "access.token").write_text(token)
+    return token
+
+
+def get(home, outputs, path, token=None, *, direct=False):
+    tls = ssl.create_default_context(cafile=environment(home)["AWS_CA_BUNDLE"])
+    headers = {"X-Weather-Token": "Bearer " + token} if token else {}
+    if path.startswith("/assets/"):
+        # Vite emits crossorigin module and stylesheet tags, even on the same origin.
+        headers["Origin"] = outputs["website_url"]
+    request = Request(outputs["api_url" if direct else "website_url"] + path, headers=headers)
+    with urlopen(request, context=tls, timeout=15) as result:
+        return result.read()
+
+
 if __name__ == "__main__":
-    home = Path(sys.argv[1]).resolve()
-    if "--serve" in sys.argv:
-        table = json.loads((home/"outputs.json").read_text())["map_table"]
-        os.execve(home/"map", ["map", "-relay"], dict(environment(home), TABLE=table))
-    deploy(home)
+    import sys
+    session = Path(sys.argv[1]).resolve()
+    sign_in(session, json.loads((session / "outputs.json").read_text()))

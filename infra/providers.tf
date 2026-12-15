@@ -8,8 +8,9 @@ variable "aws_account_id" {
 }
 
 locals {
-  environment = terraform.workspace == "default" ? "dev" : terraform.workspace
-  tls_buckets = aws_s3_bucket.lake
+  environment     = terraform.workspace == "default" ? "dev" : terraform.workspace
+  archive_staging = false
+  tls_buckets     = aws_s3_bucket.lake
 }
 
 provider "aws" {

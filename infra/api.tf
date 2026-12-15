@@ -38,8 +38,8 @@ resource "aws_cognito_user_pool_client" "web" {
   allowed_oauth_flows                  = ["code"]
   allowed_oauth_scopes                 = ["openid"]
   supported_identity_providers         = ["COGNITO"]
-  callback_urls                        = ["${aws_apigatewayv2_api.weather.api_endpoint}/"]
-  logout_urls                          = ["${aws_apigatewayv2_api.weather.api_endpoint}/"]
+  callback_urls                        = ["${local.website_url}/"]
+  logout_urls                          = ["${local.website_url}/"]
 }
 
 resource "aws_apigatewayv2_authorizer" "viewers" {
@@ -64,10 +64,14 @@ resource "aws_apigatewayv2_integration" "api" {
   depends_on = [aws_lambda_permission.api]
 }
 
-resource "aws_apigatewayv2_route" "assets" {
-  for_each  = toset(["GET /", "GET /assets/{file}", "GET /api/config"])
+moved {
+  from = aws_apigatewayv2_route.assets["GET /api/config"]
+  to   = aws_apigatewayv2_route.config
+}
+
+resource "aws_apigatewayv2_route" "config" {
   api_id    = aws_apigatewayv2_api.weather.id
-  route_key = each.key
+  route_key = "GET /api/config"
   target    = "integrations/${aws_apigatewayv2_integration.api.id}"
 }
 
@@ -84,10 +88,10 @@ resource "aws_lambda_permission" "api" {
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.weather["api"].function_name
   principal     = "apigateway.amazonaws.com"
-  source_arn    = "${aws_apigatewayv2_api.weather.execution_arn}/*/GET/*"
+  source_arn    = "${aws_apigatewayv2_api.weather.execution_arn}/*/GET/api/*"
 }
 
-output "website_url" {
+output "api_url" {
   value = aws_apigatewayv2_api.weather.api_endpoint
 }
 
