@@ -1,61 +1,107 @@
 # Open Weather
 
-Open Weather displays readings from MQTT weather stations. The Go simulator can generate a fleet of 15,000 sensors in 304 cities across 58 countries and territories, including 3,000 sensors in Poland. The React and TypeScript dashboard uses MapLibre GL JS through react-map-gl, OpenFreeMap, deck.gl, Tailwind CSS and shadcn/ui. Shared Python Lambdas ingest, aggregate and serve the map on AWS and AWS Emulator. [Terraform](infra/) configures both environments. See [ARCHITECTURE.md](ARCHITECTURE.md) for the data model, assumptions and cost considerations.
+An interactive weather map backed by an MQTT telemetry pipeline. A Go simulator feeds station readings into AWS, where three Python Lambdas ingest observations, publish map snapshots and serve the dashboard.
 
-The [interactive Laytrace report](docs/infrastructure/laytrace.html) shows an offline Terraform plan generated from the AWS configuration with an empty state and example inputs. Download the HTML and open it in a browser. The plan does not reflect deployed AWS resources.
+[Quick start](#quick-start) · [Architecture](#architecture) · [Cost estimate](#aws-cost-estimate) · [AWS setup](#aws-setup)
 
-## Run on AWS Emulator
+![Open Weather dashboard showing the European temperature map, Poland's measurements and the 60-minute timeline](docs/images/dashboard-europe.png)
 
-On Linux, install the [local prerequisites](local/README.md) and run from the repository root. Start a small fleet with the dashboard and stop it with Ctrl+C.
+| European demo fleet | Geographic coverage | Station cadence | Map snapshots | Browser polling | History |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 15,000 simulated stations | 304 cities across 58 countries and territories | 2 min | 1 min | 30 s per active page | 15, 30 or 60 min |
+
+## Dashboard
+
+| Explore | What you can see |
+| --- | --- |
+| Map layers | Temperature, precipitation in mm/h, temperature change and wind speed |
+| Geographic detail | Country → city → district → street → station |
+| Reading detail | Temperature, precipitation, wind, humidity, pressure and available history |
+| Timeline | Play or scrub historical snapshots, then return to live |
+| Display | Desktop and mobile layouts, light and dark themes, Polish and English |
+
+<details>
+<summary>Warsaw district view and mobile dashboard</summary>
+
+| Warsaw · district detail | Mobile · map and reading details |
+| --- | --- |
+| <a href="docs/images/dashboard-warsaw.png"><img src="docs/images/dashboard-warsaw.png" width="650" alt="Light-mode dashboard with Śródmieście highlighted among Warsaw districts"></a> | <a href="docs/images/dashboard-mobile.png"><img src="docs/images/dashboard-mobile.png" width="200" alt="Mobile dashboard with a temperature map, timeline and expanded reading details"></a> |
+
+</details>
+
+Dashboard screenshots show simulated station data. See the [browser test harness](scripts/check_map.py) for the replay workflow.
+
+## Architecture
+
+| Laytrace · telemetry ingestion and archive | Laytrace · dashboard API path |
+| --- | --- |
+| <a href="docs/images/laytrace-telemetry.png"><img src="docs/images/laytrace-telemetry.png" width="750" alt="Laytrace IoT rule branching to the ingest Lambda and DynamoDB, and to Firehose, Glue and the S3 archive"></a> | <a href="docs/images/laytrace-dashboard-api.png"><img src="docs/images/laytrace-dashboard-api.png" width="230" alt="Laytrace CloudFront distribution, HTTP API Gateway, API Lambda and DynamoDB table"></a> |
+
+| Workflow | Runtime path | Trigger |
+| --- | --- | --- |
+| Ingest | IoT Core → `ingest` Lambda → DynamoDB observations | MQTT publication |
+| Publish map | EventBridge → `aggregate` Lambda → DynamoDB map pages and manifest | Every minute |
+| Serve dashboard | CloudFront → private S3 for assets. Cognito handles viewer sign-in. | Page load and sign-in |
+| Read map | CloudFront → HTTP API Gateway → `api` Lambda → DynamoDB | `GET /api/map` with a viewer JWT |
+| Archive and query | IoT Core → Firehose → S3 Parquet. Firehose uses the Glue schema. Athena queries the archive. | MQTT publication or analyst query |
+| Monitor | CloudWatch metrics and alarms → SNS email. AWS Budgets monitors spend. | Alarm or budget threshold |
+
+Download the [interactive Laytrace report](docs/infrastructure/laytrace.html) and open it in a browser. Its synthetic Terraform baseline shows the architecture as **unchanged**. See [ARCHITECTURE.md](ARCHITECTURE.md) for the full data flow and storage model.
+
+| Component | Implementation |
+| --- | --- |
+| Dashboard | React, TypeScript, Vite, MapLibre GL JS, deck.gl, Tailwind CSS and shadcn/ui |
+| Station simulator | Go, MQTT over TLS, QoS 1 |
+| Processing and API | Python 3.13 Lambda, DynamoDB on demand, API Gateway HTTP API |
+| Deployment | Terraform. AWS uses OpenFreeMap and hosted Cognito login. The [local emulator](local/README.md#verification) uses bundled map boundaries, Cognito password authentication and an S3 relay to Firehose. |
+
+## AWS cost estimate
+
+USD per 30 days in `eu-central-1`, with CloudFront traffic in Europe and **1,000 monthly active viewers**.
+
+| Stations | Before recurring allowances | With full recurring allowances |
+| ---: | ---: | ---: |
+| 2 | $19.02 | $1.63 |
+| 100 | $40.68 | $21.34 |
+| 1,000 | $185.70 | $160.24 |
+| 3,000 | $428.98 | $400.01 |
+| 15,000 | $1,557.91 | $1,525.24 |
+
+These are scenario estimates. Session activity, Lambda duration, caching and Athena traffic are modeled inputs. Use **Cost scenarios** in Laytrace to vary stations and viewers independently, or see all 36 scenarios, formulas and rates in [cost-estimation.json](docs/infrastructure/cost-estimation.json). The native **Costs** panel uses the [six traced workflow assumptions](cost-assumptions.json).
+
+## Quick start
+
+Install the [AWS Emulator prerequisites](local/README.md) on Linux, then run from the repository root.
 
 ```sh
 STATIONS=50 ./local-deploy.sh
 ```
 
-To control publishing separately, use two terminals instead.
+Open the full private HTTPS link printed by the launcher in a WebGL 2 browser. Keep the link private. The first map snapshot can take about a minute, followed by up to 30 seconds for the browser to poll. Stop the session with Ctrl+C.
 
-```sh
-./local-deploy.sh --no-sim                       # keep this terminal running
-STATIONS=3 ./local-deploy.sh --publish --once   # in another terminal
-./local-deploy.sh --stop                        # discard the session when finished
-```
+| Task | Command |
+| --- | --- |
+| Start the dashboard without publishing | `./local-deploy.sh --no-sim` |
+| Publish one sweep from another terminal | `STATIONS=3 ./local-deploy.sh --publish --once` |
+| Stop the emulator session | `./local-deploy.sh --stop` |
+| Run the disposable end-to-end check | `./local-deploy.sh --test` |
 
-Open the **full private HTTPS link** printed by the launcher. It points to CloudFront on a random loopback port and includes the disposable viewer’s Cognito JWT in the URL fragment. Keep the link private. The emulator generates a session CA, so a browser may show a certificate warning. See [TLS and API access](local/README.md#tls-and-api-access). Allow a minute for EventBridge and up to 30 seconds for the dashboard poll. The dashboard starts with an empty history.
+### Simulator
 
-The same Terraform definitions deploy all three Lambdas, a private S3 site behind CloudFront, API Gateway, Cognito, IoT, EventBridge, DynamoDB and the archive. On emulator 1.0.1046 the archive uses an S3 staging relay to Firehose and login uses Cognito password authentication. See the [integration results and limits](local/README.md#verification) for the other differences. Run `./local-deploy.sh --test` for a disposable two-certificate end-to-end check.
+| Output | Command |
+| --- | --- |
+| One manual observation | `go run ./cmd/weather-sim` |
+| Default European fleet | `go run ./cmd/weather-sim -fleet -once` |
+| Custom fleet size | `go run ./cmd/weather-sim -fleet -count 500 -once` |
+| Polish urban fleet | `go run ./cmd/weather-sim -fleet -poland -urban -once` |
 
-## Explore the dashboard
-
-Open the launcher's private link or the CloudFront `website_url` from your [AWS deployment](#plan-for-aws). Use a browser with WebGL 2. AWS uses [OpenFreeMap](https://openfreemap.org/quick_start/) for the basemap. AWS Emulator uses the bundled geographic boundaries. Both maps show observations from reporting stations and build history as scheduled snapshots arrive.
-
-- Use **Świat** to fit the world and **Europa** to return. The target icon centres Poland. Scroll up to zoom in at the pointer, scroll down to zoom out, drag to pan, or pinch with two fingers. Hover over a marker or area to preview its outline. Click a marker, label or mapped area to inspect a location and use the details panel to zoom to the next level.
-- Switch between temperature, precipitation in mm/h, temperature change and wind speed. The right-hand controls independently toggle shading, animated wind and IoT markers. Wind trails point downwind and use a visual speed scale. The animation starts paused if the browser requests reduced motion.
-- With the full simulator fleet, try **Niemcy → Berlin → Sektor 1 → Ulica 1 → station** or **Polska → Warszawa → Śródmieście → Marszałkowska → station**. The map loads the areas that enter the viewport. The selector includes places hidden to prevent label collisions. The inspector keeps existing observations visible while more detailed measurements load. On mobile, use **Szczegóły pomiaru** to collapse or expand the inspector.
-- Scrub the timeline, step through samples, or play the last 15, 30 or 60 minutes. Click the temperature chart to inspect a time. **Na żywo** returns to the latest observation. The historical window stays fixed while zooming and receiving background updates. The color scale for each layer stays fixed across regions and zoom levels.
-- **Zmiana** compares the selected frame with the start of the displayed interval. The panel highlights wind alignment with warming at another site. It cannot establish how heat travelled.
-
-## Simulator
-
-```sh
-go run ./cmd/weather-sim
-go run ./cmd/weather-sim -fleet -once
-go run ./cmd/weather-sim -fleet -count 500 -once
-go run ./cmd/weather-sim -simulate -interval 120 -city warsaw -station warsaw-001 \
-  -district Śródmieście -street Marszałkowska -latitude 52.23 -longitude 21.01
-```
-
-Without an endpoint, the simulator prints JSON. The default manual sample accepts `-temperature` (−100 to 80 °C), `-rain` (mm/h) and `-wind-direction` (degrees clockwise from north, pointing **toward** the destination). Repeated simulation calculates its own values. The European fleet is the default for `-fleet` and `-fleet -urban`. Use `-count 1..30000` with the European fleet. Select `-fleet -poland` for the previous Polish locality sample or `-fleet -poland -urban` for the 18 Polish city clusters. Both Polish modes default to 3,000 sites. The [data notes](local/README.md#simulation) explain the GeoNames selection and synthetic station locations. The fleet gateway is for the local emulator.
-
-On AWS, use a unique active regional IoT certificate for each device. Keep keys outside Terraform and supply only certificate ARNs in `stations`. An empty map creates no device access. Set the MQTT client ID to the station ID and use QoS 1. After an approved deployment, add the following flags to the single-device command.
-
-```sh
--endpoint "$(terraform -chdir=infra output -raw mqtt_endpoint):8883" \
--cert /path/to/station.crt -key /path/to/station.key
-```
+The simulator writes JSON when `-endpoint` is omitted. See the [MQTT device contract](ARCHITECTURE.md#device-contract) and [simulator data sources](local/README.md#simulation).
 
 ## Build and validate
 
-The builder writes the Vite site to `bin/site/` and three separate Python 3.13 Lambda ZIPs under ignored `bin/`. Terraform uploads the site to S3. Rebuild before Terraform plans and tests. The Lambda runtime supplies boto3. Use Go 1.24+, Node 22.12+, npm, Python 3.10+ and Terraform 1.10–1.x for the full check.
+| Prerequisites | Outputs |
+| --- | --- |
+| Go 1.24+, Node 22.12+, npm, Python 3.10+, Terraform 1.10–1.x | Vite dashboard in `bin/site/` and three Python 3.13 Lambda ZIPs in `bin/` |
 
 ```sh
 go test ./...
@@ -69,23 +115,31 @@ terraform -chdir=infra validate
 terraform -chdir=infra test
 ```
 
-Terraform tests plan with a mocked AWS provider. For local database and browser tests see [verification](local/README.md#verification).
+See [browser and emulator verification](local/README.md#verification) for the remaining checks.
 
-## Plan for AWS
+## AWS setup
 
-Use a dedicated deployment role. Verify the AWS account and region, remove emulator endpoint overrides, and review the plan and costs. The provider enforces the expected account. Never commit state, plans, credentials, private keys or real tfvars.
+Run the build before planning. Use a dedicated AWS role and set the real account ID, alert email and authorized station certificate ARNs in your private variables file.
 
 ```sh
 export AWS_PROFILE=weather-dev
 aws sts get-caller-identity
 terraform -chdir=infra workspace show
 cp -n infra/terraform.tfvars.example infra/dev.tfvars
-# Replace the example account, address and station entries.
+# Fill in the example variables before planning.
 terraform -chdir=infra plan -var-file=dev.tfvars
 ```
 
-The `default` workspace maps to dev. The only other supported workspace is `prod`. Use a separate account or region for prod because Glue uses the fixed name `weather.telemetry` and both IoT rules would consume the same MQTT topics. The repository uses local state. Before sharing deployment access, arrange private remote state with locking and recovery for each environment.
+| Configuration | Details |
+| --- | --- |
+| Environment | Terraform `default` maps to dev. Use a separate account or region for `prod`. |
+| Station access | `stations` is the complete inventory. Use one active regional IoT certificate per station and its station ID as MQTT client ID. |
+| Viewer access | Invite viewers in the Cognito pool from `viewer_pool_id` and open the CloudFront `website_url`. |
+| HTTP routes | Public `GET /api/config` for login configuration. Authenticated `GET /api/map` for the latest snapshot and history. |
+| Alerts | Confirm the SNS email subscription and review the AWS Budgets threshold. |
 
-Treat `stations` as the complete device inventory. Omitting it defaults to an empty map and can plan removal of every managed thing, policy and certificate attachment. The certificates themselves are managed outside Terraform. On an existing installation, remove obsolete workspace administration inputs from private tfvars and inspect all planned deletions before approval.
+Keep private keys, variables, Terraform state and saved plans out of Git. Configure private remote state and locking before sharing deployment access.
 
-After deployment, invite users in the Cognito pool identified by `viewer_pool_id` and open `website_url` (CloudFront). The `api_url` output points to the HTTP API, which only serves `GET /api/config` and `GET /api/map`. Confirm the SNS email subscription. Verify anonymous map requests return 401, sign in, publish two authorized station events, and verify both data paths. Allow several refresh cycles to build a timeline. Check rejected topics, IAM restrictions, alarm delivery and actual DynamoDB consumption in AWS.
+---
+
+Diagrams generated by [Laytrace](https://github.com/maciejpvp/Laytrace).
