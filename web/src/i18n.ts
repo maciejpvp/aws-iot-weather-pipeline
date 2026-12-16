@@ -10,14 +10,11 @@ const en = {
   "Szczegóły pomiaru": "Reading details",
   "Brak połączenia z serwerem pomiarów.":
     "Cannot connect to the sensor server.",
-  "Nie udało się pobrać modelu globalnego.": "Failed to load the global model.",
   "Oczekiwanie na pomiary…": "Waiting for readings…",
   "Brak nowych pomiarów od ponad 3 minut.":
     "No new readings for over 3 minutes.",
   "Pobieranie pomiarów": "Loading readings",
-  "Model globalny": "Global model",
   "Widok mapy": "Map view",
-  "Środek mapy": "Map center",
   "Nie udało się wczytać pomiarów.": "Unable to load readings.",
   "Brak dostępnych pomiarów.": "No readings available.",
   "Przybliż mapę lub wybierz punkt, aby zobaczyć pomiary stacji IoT.":

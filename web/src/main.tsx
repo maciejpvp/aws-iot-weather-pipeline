@@ -11,11 +11,9 @@ import {
   ChevronRight,
   ChevronUp,
   Clock3,
-  CloudRain,
   Globe2,
   LogOut,
   RefreshCw,
-  Wind,
   CircleAlert,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -28,11 +26,11 @@ import {
   type Layer,
   type Point,
 } from "./weather";
-import { Details, Metric } from "./Details";
+import { Details } from "./Details";
 import { WeatherMap } from "./Map";
 import { Timeline } from "./Timeline";
 import { useCamera, levelZoom, overviewZoom, wrap, europe } from "./camera";
-import { useTiles, centerSample } from "./tiles";
+import { useTiles } from "./tiles";
 import { useWeather } from "./useWeather";
 import { AnimatedNumber } from "./motion";
 import symbol from "./isobars.svg";
@@ -56,17 +54,7 @@ function App({ session }: { session: Session }) {
   const [collapsed, collapse] = useState(false);
   const data = useWeather(session, controls.camera, minutes, selection);
   const { points, selected, parent, frames, at, isLoading, times, seek } = data;
-  const grid = useTiles(
-    controls.camera,
-    session.globalModel,
-    at,
-    layer === "change" ? times[0] : undefined,
-  );
-  function reload() {
-    data.reload();
-    if (grid.error) grid.retry();
-  }
-  const center = centerSample(grid.tiles, controls.camera);
+  const tiles = useTiles(controls.camera, points.length > 0);
   const { lon, lat, zoom } = controls.camera;
   const longitude = wrap(lon + 180, 360) - 180;
   const path = selected?.path.split("/") ?? [];
@@ -88,13 +76,11 @@ function App({ session }: { session: Session }) {
   const empty = !isLoading && !times.length;
   const warning = data.failed
     ? t("Brak połączenia z serwerem pomiarów.")
-    : grid.error
-      ? t("Nie udało się pobrać modelu globalnego.")
-      : empty
-        ? t("Oczekiwanie na pomiary…")
-        : data.end && Date.now() - data.end > 180000
-          ? t("Brak nowych pomiarów od ponad 3 minut.")
-          : null;
+    : empty
+      ? t("Oczekiwanie na pomiary…")
+      : data.end && Date.now() - data.end > 180000
+        ? t("Brak nowych pomiarów od ponad 3 minut.")
+        : null;
   const world = zoom < overviewZoom;
   return (
     <>
@@ -156,7 +142,7 @@ function App({ session }: { session: Session }) {
             size="icon"
             variant="ghost"
             aria-label={t("Odśwież")}
-            onClick={reload}
+            onClick={data.reload}
           >
             <RefreshCw className={data.refreshing ? "refreshing" : ""} />
           </Button>
@@ -244,35 +230,12 @@ function App({ session }: { session: Session }) {
               </div>
             ) : (
               <div className="overview">
-                <div className="context">
-                  {session.globalModel ? t("Model globalny") : t("Widok mapy")}
-                </div>
+                <div className="context">{t("Widok mapy")}</div>
                 <h1>
                   {formatNumber(Math.abs(lat), 2)}° {lat < 0 ? "S" : "N"} ·{" "}
                   {formatNumber(Math.abs(longitude), 2)}°{" "}
                   {longitude < 0 ? "W" : "E"}
                 </h1>
-                {center && (
-                  <>
-                    <p>
-                      {t("Środek mapy")} · {clock(grid.observation)}
-                    </p>
-                    <div className="reading">
-                      <AnimatedNumber value={center[0]} />
-                      <sup>°C</sup>
-                    </div>
-                    <dl className="metrics">
-                      <Metric icon={Wind} name={t("Wiatr")} unit="km/h">
-                        <AnimatedNumber
-                          value={Math.hypot(center[1], center[2])}
-                        />
-                      </Metric>
-                      <Metric icon={CloudRain} name={t("Opady")} unit="mm/h">
-                        <AnimatedNumber value={center[3]} />
-                      </Metric>
-                    </dl>
-                  </>
-                )}
                 <p>
                   {data.failed
                     ? t("Nie udało się wczytać pomiarów.")
@@ -285,7 +248,7 @@ function App({ session }: { session: Session }) {
                         : t("Brak pomiarów stacji IoT w tym widoku.")}
                 </p>
                 {data.failed ? (
-                  <Button onClick={reload}>{t("Spróbuj ponownie")}</Button>
+                  <Button onClick={data.reload}>{t("Spróbuj ponownie")}</Button>
                 ) : (
                   <Button onClick={() => controls.home()}>
                     {t("Pokaż Europę")}
@@ -317,7 +280,7 @@ function App({ session }: { session: Session }) {
               <details>
                 <summary>{t("Źródła danych")}</summary>
                 <p>
-                  {session.simulation && t("Pomiary symulowane.")}{" "}
+                  {session.emulator && t("Pomiary symulowane.")}{" "}
                   {t("Lokalizacje")} · GeoNames CC BY 4.0. {t("Granice")} ·
                   Natural Earth,
                   <a href="https://docs.overturemaps.org/attribution/">
@@ -342,16 +305,15 @@ function App({ session }: { session: Session }) {
         </aside>
         <section className="workspace" aria-label={t("Mapa obserwacji")}>
           <WeatherMap
-            simulation={session.simulation}
+            emulator={session.emulator}
             controls={controls}
             points={points}
             selected={selected}
             layer={layer}
             setLayer={setLayer}
-            tiles={grid.tiles}
-            waitingForModel={grid.waiting}
+            tiles={tiles}
             select={(p) => select(p.path)}
-            isLoading={isLoading || grid.loading}
+            isLoading={isLoading}
           />
           {warning && (
             <div className="notice" role="status">

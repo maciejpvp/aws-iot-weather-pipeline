@@ -41,7 +41,7 @@ type Props = {
   seek: (t: number) => void;
 };
 
-export function Metric({
+function Metric({
   icon: Icon,
   name,
   children,

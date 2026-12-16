@@ -1,6 +1,6 @@
 # Local development
 
-For a standalone demonstration use [the quick start](../README.md#try-the-map-without-aws). For the deployed application on Linux install AWS Emulator, AWS CLI v2, Terraform 1.10–1.x, Python 3.10+, uv, Go 1.24+, Node 22.12+ and npm. Run from the repository root. No AWS profile is needed.
+On Linux install AWS Emulator, AWS CLI v2, Terraform 1.10–1.x, Python 3.10+, uv, Go 1.24+, Node 22.12+ and npm. Run from the repository root. No AWS profile is needed.
 
 ```sh
 ./local-deploy.sh --plan                     # isolated emulator plan only
@@ -10,7 +10,7 @@ STATIONS=50 INTERVAL=90 ./local-deploy.sh --publish  # Ctrl+C stops only this pu
 ./local-deploy.sh --stop                     # discard the session
 ```
 
-Open the **complete private link** printed in terminal A. The dashboard starts empty. Allow a minute for EventBridge and up to 30 seconds for the next browser poll. A station ages out of the current view after five minutes. Earlier observations remain on the timeline for up to one hour. Only the standalone demo generates historical data and a global field. Use WebGL 2 and internet access for the OpenFreeMap basemap.
+Open the **complete private link** printed in terminal A. The dashboard starts empty. Allow a minute for EventBridge and up to 30 seconds for the next browser poll. A station ages out of the current view after five minutes. Earlier observations remain on the timeline for up to one hour. Use a WebGL 2 browser. The emulator serves the bundled country and city outlines through CloudFront.
 
 Alternatively, `STATIONS=50 ./local-deploy.sh` starts the emulator and a separate simulator process together. The default fleet has 15,000 sensors. Start small when testing Lambda throughput. Keep one publisher per session because the fleet uses one mTLS certificate and MQTT client ID `weather-fleet`. The client sends QoS 1 messages to `weather/{city}/{stationId}/telemetry`. To run the same client directly while `--no-sim` is active, use
 
@@ -46,21 +46,33 @@ printf 'X-Weather-Token: Bearer %s\n' "$(cat "$s/access.token")" | \
 
 The source is © [GeoNames](https://www.geonames.org/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [poland.csv](../internal/simulate/poland.csv) contains 3,000 sites from the [Poland extract](https://download.geonames.org/export/dump/PL.zip). The original urban layout distributes their IDs around 18 city centres. [europe.csv](../internal/simulate/europe.csv) adds 286 other centres from [cities15000.zip](https://download.geonames.org/export/dump/cities15000.zip). The sample includes islands, microstates and parts of transcontinental countries. It uses geographic limits and approximate spacing, so territorial boundaries are illustrative. Slugs, elevations and coordinates come from the extract. Sectors, streets, sensor offsets and readings are synthetic. To update the checked-in sample, run `python3 scripts/europe.py /path/to/cities15000.zip` and verify the resulting coverage. Running the simulator requires no geographic download.
 
-The [Go model](../internal/simulate/simulate.go) combines seasonal and daily temperature cycles, a smaller seasonal range near the Atlantic, elevation, a moving low and a narrower band of cooler, moist air. Wind speed rises near fronts, humidity responds to cloud and daylight, and sensor exposure contributes small local variations. Humidity and frontal lift determine intermittent precipitation in mm/h. Event time and position determine all phases, so replay and MQTT simulation agree for the same site and timestamp. At startup the standalone preview calculates an hour of country summaries at one-minute intervals. It regenerates finer history only for requested branches. The simulator is illustrative and cannot forecast actual weather.
+The [Go model](../internal/simulate/simulate.go) combines seasonal and daily temperature cycles, a smaller seasonal range near the Atlantic, elevation, a moving low and a narrower band of cooler, moist air. Wind speed rises near fronts, humidity responds to cloud and daylight, and sensor exposure contributes small local variations. Humidity and frontal lift determine intermittent precipitation in mm/h. Event time and position determine all phases. The dashboard reads its history from the same Python API and DynamoDB page format as AWS. The simulator is illustrative and cannot forecast actual weather.
 
 ## Verification
 
 ```sh
 python3 -m unittest discover -s cmd/lambda
 python3 local/check_store.py  # disposable DynamoDB table, no Terraform
-python3 scripts/check_map.py  # running standalone demo, Python Playwright and Chromium
 ./local-deploy.sh --test      # fresh emulator, two device certificates, both paths
 ./local-deploy.sh --native    # same test without staging, fails on 1.0.1046
 ```
 
 [The integration test](check.py) compares S3 objects and files served by CloudFront with the Vite build, verifies that API Gateway returns 404 for static files, checks the issuer, client and JWT enforcement, then publishes two identifiable readings via MQTT. It checks full raw observations in DynamoDB, waits for scheduled snapshots and checks station timestamps, temperature and rain through authenticated API Gateway requests. It also checks the IoT projection, Parquet markers, the malformed-record prefix and both event IDs and topic identities in Athena. It never directly invokes the Lambdas.
 
-The database test exercises duplicate writes, conditional manifest updates, history, pagination and a full 15,000-device snapshot with a Berlin street lookup. It measures no MQTT throughput. The standalone browser check covers navigation, playback, layers and mobile gestures. A simulated sensor-only configuration verifies missing rain gauges and absence of global field requests.
+The database test exercises duplicate writes, conditional manifest updates, history, pagination and a full 15,000-device snapshot with a Berlin street lookup. It measures no MQTT throughput.
+
+### Browser tests without an AWS account
+
+With Go, Node, npm, Python and uv installed, run the following from the repository root.
+
+```sh
+npm --prefix web ci
+python3 scripts/build.py
+uv run --with playwright python -m playwright install chromium
+uv run --with playwright python scripts/check_map.py
+```
+
+[The browser test](../scripts/check_map.py) loads `bin/site` directly through Playwright. It validates one Go simulator sweep with the Python ingest code, aggregates the readings and replays the snapshot at one-minute intervals through the API handler with mocked DynamoDB responses. The tests cover the emulator token link, a signed-in AWS session, both authorization headers, navigation, playback, missing gauges and mobile gestures. CloudFront, Cognito and map tiles are simulated in the browser test. Use `./local-deploy.sh --test` for the deployed emulator services.
 
 ### AWS Emulator 1.0.1046 probes
 

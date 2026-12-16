@@ -1,5 +1,5 @@
 import { latitude, mercX, mercY, wrap } from "./camera";
-import { resolution, type Tile, type Cell } from "./tiles";
+import type { Tile } from "./tiles";
 import { levelOf, ranges, value, type Layer, type Point } from "./weather";
 
 const colors = {
@@ -31,21 +31,11 @@ function palette(layer: Layer) {
   palettes.set(layer, ramp);
   return ramp;
 }
-function background(c: Cell, layer: Layer, previous?: Cell) {
-  switch (layer) {
-    case "temperature":
-      return c[0];
-    case "change":
-      return previous ? c[0] - previous[0] : null;
-    case "windSpeed":
-      return Math.hypot(c[1], c[2]);
-    case "rain":
-      return c[3];
-  }
-}
+
+const steps = 48;
 
 // Inverse distance weighting in projected space. Taper each observation
-// according to its spatial scale. Without a model, gaps stay transparent.
+// according to its spatial scale. Gaps stay transparent.
 function observations(tile: Tile, points: Point[], layer: Layer) {
   const { x, y, n } = tile;
   return points.flatMap((p) => {
@@ -71,7 +61,6 @@ function observations(tile: Tile, points: Point[], layer: Layer) {
 export const period = 4;
 export type Trail = { path: [number, number][]; times: number[] };
 function trails(tile: Tile, wind: Float32Array) {
-  const steps = resolution(tile);
   const lines: Trail[] = [];
   let seed = 1 + tile.x * 113 + tile.y * 313;
   const random = () =>
@@ -113,8 +102,7 @@ export function field(
   layer: Layer,
   particles: boolean,
 ) {
-  const { x, y, n, model, baseline } = tile;
-  const steps = resolution(tile);
+  const { x, y, n } = tile;
   const sites = observations(tile, points, layer);
   const bounds: [number, number, number, number] = [
     (x / n) * 360 - 180,
@@ -132,14 +120,12 @@ export function field(
   for (let i = 0; i < size * size; i++) {
     const u = (i % size) / steps,
       v = Math.floor(i / size) / steps;
-    const cell = model?.[i];
     let total = 0,
       east = 0,
       north = 0,
       weight = 0,
       scalar = 0,
-      coverage = 0,
-      windCoverage = 0;
+      coverage = 0;
     for (const p of sites) {
       let dx = Math.abs(u - p.u);
       dx = Math.min(dx, n - dx);
@@ -150,29 +136,21 @@ export function field(
       total += w;
       east += p.east * w;
       north += p.north * w;
-      windCoverage = Math.max(windCoverage, fade);
       if (p.scalar == null) continue;
       weight += w;
       scalar += p.scalar * w;
       coverage = Math.max(coverage, fade);
     }
-    const mix = cell ? windCoverage : 1;
-    wind[2 * i] =
-      (total ? (east / total) * mix : 0) + (cell?.[1] ?? 0) * (1 - mix);
-    wind[2 * i + 1] =
-      (total ? (north / total) * mix : 0) + (cell?.[2] ?? 0) * (1 - mix);
-    const modelValue = cell ? background(cell, layer, baseline?.[i]) : null;
-    if (!weight && modelValue == null) continue;
-    const sample = weight ? scalar / weight : 0;
-    const val =
-      modelValue == null
-        ? sample
-        : modelValue * (1 - coverage) + sample * coverage;
+    if (total) {
+      wind[2 * i] = east / total;
+      wind[2 * i + 1] = north / total;
+    }
+    if (!weight) continue;
+    const val = scalar / weight;
     const t = Math.max(0, Math.min(1, (val - min) / (max - min)));
     const offset = Math.round(t * 255) * 4;
     for (let j = 0; j < 3; j++) pixels.data[i * 4 + j] = ramp[offset + j];
-    pixels.data[i * 4 + 3] =
-      ramp[offset + 3] * (modelValue == null ? coverage : 1);
+    pixels.data[i * 4 + 3] = ramp[offset + 3] * coverage;
   }
   ctx.putImageData(pixels, 0, 0);
   return {

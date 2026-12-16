@@ -12,7 +12,7 @@ from run import ROOT, wait_for_emulator
 
 
 def check(home):
-    # Generate the same full European fixture as the standalone demo.
+    # Use the same fleet as the MQTT publisher.
     fleet = subprocess.check_output(["go", "run", "./cmd/weather-sim", "-fleet", "-once"], cwd=ROOT)
     env = dict(PATH=os.environ["PATH"], HOME=str(home))
     proc = subprocess.Popen(

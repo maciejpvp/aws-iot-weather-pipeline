@@ -1,25 +1,106 @@
-"""Browser regression test for the standalone MapLibre and deck.gl dashboard."""
+"""Exercise the built dashboard and Python map handlers without a running server."""
+import json
 import math
 import os
-from pathlib import Path
+import subprocess
 import sys
+from pathlib import Path
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import sync_playwright, expect
 
+ROOT = Path(__file__).resolve().parents[1]
+SITE = ROOT / "bin/site"
+EMULATOR = "https://127.0.0.1:8443"
+LINK = EMULATOR + "/#token=test-viewer"
+sys.path.insert(0, str(ROOT / "cmd/lambda"))
+with patch.dict(os.environ, TABLE="browser-test"), patch.dict(sys.modules, boto3=Mock()):
+    import aggregate
+    import api
+    import ingest
+    import storage
 
-def restrict_to_mock(page, errors):
-    origin = urlsplit(os.getenv("MAP_URL", "http://127.0.0.1:3000")).netloc
 
-    def offline(route):
-        url = urlsplit(route.request.url)
-        if url.scheme in ("https", "http") and url.netloc != origin:
-            errors.append(route.request.url)
-            route.abort()
-        else:
-            route.continue_()
+def prepare_fleet():
+    """Replay one real simulator sweep at minute intervals in the DynamoDB mock."""
+    fleet = subprocess.check_output(["go", "run", "./cmd/weather-sim", "-fleet", "-once"], cwd=ROOT)
+    now = storage.now_ms()
+    snapshot = storage.utc(now)
 
-    page.route("**/*", offline)
+    def readings():
+        for row in fleet.splitlines():
+            item = ingest.observation(json.loads(row), now)
+            # Align the measurement and page clocks for replay.
+            yield dict(json.loads(item["body"]["S"]), timestamp=snapshot)
+
+    pages = {
+        (row["pk"]["S"], row["sk"]["S"].split("#")[1]): row["body"]["S"]
+        for row in aggregate.pages(now, readings())
+    }
+    overview = json.loads(pages["MAP#", "0"])
+    assert sum(p["current"]["count"] for p in overview["points"]) == 15000
+    stamps = [now - i * 60000 for i in reversed(range(60))]
+    storage.DB.get_item.return_value = {"Item": {"frames": {"S": json.dumps(stamps)}}}
+
+    def batch_get_item(RequestItems):
+        rows = []
+        for key in RequestItems[storage.TABLE]["Keys"]:
+            ms, number = key["sk"]["S"].split("#")
+            body = pages.get((key["pk"]["S"], number))
+            if body:
+                stamp = storage.utc(int(ms))
+                rows.append({**key, "body": {"S": body.replace(snapshot, stamp)}})
+        return {"Responses": {storage.TABLE: rows}}
+
+    storage.DB.batch_get_item.side_effect = batch_get_item
+
+
+def history(parent=""):
+    return api.history(parent, 0, 0)
+
+
+def dashboard(page, errors, aws=False):
+    """Serve the build inside Playwright. Only the test browser sees these responses."""
+    origin = "https://weather.test" if aws else EMULATOR
+    issuer = "https://issuer.test/pool" if aws else EMULATOR + "/pool"
+    if aws:
+        # Seed an already signed-in viewer for the hosted Cognito path.
+        page.add_init_script("""sessionStorage.setItem("oidc.user:https://issuer.test/pool:client",
+            JSON.stringify({access_token: "test-viewer", expires_at: Date.now()/1000 + 3600}))""")
+
+    def respond(route):
+        request = route.request
+        url = urlsplit(request.url)
+        if aws and url.hostname == "tiles.openfreemap.org":
+            assert "authorization" not in request.headers and "x-weather-token" not in request.headers
+            if url.path == "/planet":
+                return route.fulfill(json={"tiles": ["https://tiles.openfreemap.org/{z}/{x}/{y}.pbf"]})
+            return route.fulfill(status=204)
+        if request.url.startswith(origin + "/"):
+            if url.path == "/":
+                return route.fulfill(path=SITE / "index.html")
+            if url.path.startswith("/assets/") and ".." not in url.path:
+                return route.fulfill(path=SITE / url.path.lstrip("/"))
+            if url.path == "/api/config":
+                with patch.dict(os.environ, CLIENT_ID="client", ISSUER=issuer, DOMAIN="https://login.test"):
+                    config = api.handler({"routeKey": "GET /api/config"}, None)
+                return route.fulfill(json=json.loads(config["body"]))
+            if url.path == "/api/map":
+                header = "authorization" if aws else "x-weather-token"
+                assert request.headers.get(header) == "Bearer test-viewer"
+                result = api.handler({
+                    "routeKey": "GET /api/map",
+                    "requestContext": {"authorizer": {"jwt": {"scope": "test"}}},
+                    "queryStringParameters": {k: v[0] for k, v in parse_qs(url.query).items()},
+                }, None)
+                return route.fulfill(status=result["statusCode"], body=result["body"], headers=result["headers"])
+        errors.append(request.url)
+        route.abort()
+
+    page.route("**/*", respond)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda msg: errors.append(msg.text) if "WebGL: INVALID" in msg.text else None)
 
 
 def verify(browser, width, height, output):
@@ -30,9 +111,7 @@ def verify(browser, width, height, output):
         reduced_motion="reduce",
     )
     page.set_default_timeout(20000)
-    errors, requests, tiles, held = [], [], [], []
-    page.on("pageerror", lambda error: errors.append(str(error)))
-    page.on("console", lambda msg: errors.append(msg.text) if "WebGL: INVALID" in msg.text else None)
+    errors, requests, held = [], [], []
 
     def button(name):
         return page.get_by_role("button", name=name, exact=True)
@@ -45,29 +124,22 @@ def verify(browser, width, height, output):
         if hold:
             held.append(route)
         else:
-            route.continue_()
+            route.fallback()
 
-    def record(request):
-        if "/api/field?" in request.url:
-            q = parse_qs(urlsplit(request.url).query)
-            tiles.append(tuple(int(q[k][0]) for k in ("z", "x", "y", "at")))
-
-    page.on("request", record)
-    restrict_to_mock(page, errors)
-    global_model = width < 800
-    url = os.getenv("MAP_URL", "http://127.0.0.1:3000")
+    dashboard(page, errors)
     page.route("**/api/map?*", intercept)
-    page.goto(url + ("?model=global" if global_model else ""), wait_until="domcontentloaded")
+    page.goto(LINK, wait_until="domcontentloaded")
     view = page.locator(".map-view")
     page.locator(".loading-map").wait_for()
     page.locator("aside[aria-busy=true]").wait_for()
     page.wait_for_timeout(200)
-    held.pop().continue_()
+    held.pop().fallback()
     slider = page.get_by_role("slider", name="Oś czasu")
     slider.wait_for()
     expect(view.locator("canvas")).to_have_count(2, timeout=15000)
     page.wait_for_function('Number(document.querySelector(".map-view").dataset.tiles)>0')
     assert 57 <= int(slider.get_attribute("max")) <= 59
+    assert page.url == EMULATOR + "/"
     assert page.evaluate("document.body.scrollWidth <= innerWidth")
     expect(button("Cząsteczki wiatru")).to_have_attribute("aria-pressed", "false")
     page.wait_for_timeout(1200)
@@ -104,7 +176,7 @@ def verify(browser, width, height, output):
         expect(locations).to_be_visible()
     if width > 800:
         # A polygon is clickable away from its marker. Hover never selects.
-        snapshot = page.request.get(os.getenv("MAP_URL", "http://127.0.0.1:3000") + "/api/map").json()
+        snapshot = history()[-1]
         coords = {p["name"]: p["current"] for p in snapshot["points"]}
         box = view.bounding_box()
         size = 512 * 2 ** float(view.get_attribute("data-zoom"))
@@ -149,14 +221,10 @@ def verify(browser, width, height, output):
         button(layer).click()
         expect(button(layer)).to_have_attribute("aria-pressed", "true")
     assert not any(p for p, _ in requests), requests
-    if global_model:
-        assert len(set(t for _, _, _, t in tiles)) >= 2
     button("Świat").click()
     page.wait_for_function('Number(document.querySelector(".map-view").dataset.zoom)<2')
     page.wait_for_timeout(200)
     page.locator(".loading-map").wait_for(state="hidden")
-    if global_model:
-        assert any(z == 0 for z, *_ in tiles), tiles
     page.screenshot(path=output / f"world-{width}.png", full_page=True)
     button("Europa").click()
     locations.select_option("@DE")
@@ -184,7 +252,7 @@ def verify(browser, width, height, output):
     if width > 800:
         # Hovering Warsaw must not select it or obscure the Brest marker.
         def city(code, name):
-            data = page.request.get(url + "/api/map", params={"parent": code}).json()
+            data = history(code)[-1]
             return next(p["current"] for p in data["points"] if p["name"] == name)
 
         warsaw, brest = city("@PL", "warsaw"), city("@BY", "brest")
@@ -230,7 +298,7 @@ def verify(browser, width, height, output):
     page.locator("aside[aria-busy=true]").wait_for()
     page.wait_for_timeout(300)
     assert held, requests
-    held.pop().continue_()
+    held.pop().fallback()
     button("Pokaż ulice").wait_for()
     page.locator("aside select").select_option("Śródmieście")
     page.wait_for_timeout(550)
@@ -246,29 +314,21 @@ def verify(browser, width, height, output):
     page.screenshot(path=output / f"stations-{width}.png", full_page=True)
     assert any(p == "@PL/warsaw/Śródmieście/Marszałkowska" for p, _ in requests), requests
     page.wait_for_timeout(300)
-    if global_model:
-        assert any(z >= 14 for z, *_ in tiles)
-    else:
-        assert not tiles, tiles
-    assert all(0 <= x < 2**z and 0 <= y < 2**z for z,x,y,_ in tiles)
     button("Cała Polska").click()
     button("Na żywo").click()
     expect(slider).to_have_value("14")
     with page.expect_request("**/api/map?*after=*"):
         button("Odśwież").click()
     assert not errors, errors
-    print(width, "OK", len(requests), "map pages,", len(tiles), "tiles", flush=True)
+    print(width, "OK", len(requests), "map requests", flush=True)
     page.close()
 
 
 def verify_refresh(browser):
-    """Deliver the last real sample separately while the user is in history."""
+    """Deliver the last sample separately while the user is in history."""
     page = browser.new_page(viewport={"width": 1280, "height": 720})
     errors = []
-    page.on("pageerror", lambda error: errors.append(str(error)))
-    page.on("console", lambda msg: errors.append(msg.text) if "WebGL: INVALID" in msg.text else None)
-    url = os.getenv("MAP_URL", "http://127.0.0.1:3000")
-    frames = page.request.get(url + "/api/map?history=1").json()[-16:]
+    frames = history()[-16:]
     replies = iter([[], frames[:-1], [frames[-1]], None, []])
 
     def respond(route):
@@ -278,9 +338,9 @@ def verify_refresh(browser):
         else:
             route.fulfill(json=body)
 
-    restrict_to_mock(page, errors)
+    dashboard(page, errors)
     page.route("**/api/map?*", respond)
-    page.goto(url, wait_until="domcontentloaded")
+    page.goto(LINK, wait_until="domcontentloaded")
     refresh = page.get_by_role("button", name="Odśwież")
     timeline = page.get_by_role("slider", name="Oś czasu")
     page.get_by_text("Brak dostępnych pomiarów.").wait_for()
@@ -320,17 +380,63 @@ def verify_refresh(browser):
     page.close()
 
 
-def verify_sensors_only(browser):
-    """Use the sensor-only configuration and simulate older gauges without rainfall."""
+def verify_history_revisit(browser):
+    """Revisit a cached country after two updates arrived at overview zoom."""
+    page = browser.new_page(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
+    errors = []
+    dashboard(page, errors)
+    root = history()[-5:]
+    cities = history("@PL")
+    by_time = {frame["at"]: frame for frame in cities}
+    for frame in root:
+        frame["points"] = [p for p in frame["points"] if p["name"] == "@PL"]
+    available = 2
+
+    def respond(route):
+        query = parse_qs(urlsplit(route.request.url).query)
+        after = int(query.get("after", ["0"])[0])
+        frames = [f for f in root[:available]
+                  if storage.epoch_ms(storage.instant(f["at"])) > after]
+        if query.get("parent") == ["@PL"]:
+            frames = [by_time[f["at"]] for f in frames]
+        route.fulfill(json=frames)
+
+    page.route("**/api/map?*", respond)
+    page.goto(LINK, wait_until="domcontentloaded")
+    show_cities = page.get_by_role("button", name="Pokaż miasta")
+    show_districts = page.get_by_role("button", name="Pokaż dzielnice")
+    slider = page.get_by_role("slider", name="Oś czasu")
+    show_cities.click()
+    expect(show_districts).to_be_visible()
+    page.get_by_role("button", name="Europa").click()
+    expect(show_cities).to_be_visible()
+    available = 4
+    page.get_by_role("button", name="Odśwież").click()
+    expect(slider).to_have_attribute("max", "3")
+    slider.press("ArrowLeft")
+    stamp = slider.get_attribute("aria-valuetext")
+    available = 5
+    show_cities.click()
+    expect(show_districts).to_be_visible()
+    expect(slider).to_have_value("2")
+    expect(slider).to_have_attribute("aria-valuetext", stamp)
+    expect(slider).to_have_attribute("max", "3")
+    slider.press("Home")
+    expect(slider).to_have_value("0")
+    expect(show_districts).to_be_visible()
+    assert not errors, errors
+    print("Revisited cities at the pinned time and start of history OK")
+    page.close()
+
+
+def verify_legacy_gauges(browser):
+    """Simulate older gauges without rainfall."""
     page = browser.new_page(viewport={"width": 900, "height": 720})
-    fields, errors = [], []
-    page.on("pageerror", lambda error: errors.append(str(error)))
-    page.on("console", lambda msg: errors.append(msg.text) if "WebGL: INVALID" in msg.text else None)
-    page.on("request", lambda r: fields.append(r.url) if "/api/field?" in r.url else None)
-    restrict_to_mock(page, errors)
+    errors = []
+    dashboard(page, errors)
 
     def legacy(route):
-        frames = route.fetch().json()
+        frames = history()
         for frame in frames:
             for point in frame["points"]:
                 point["current"].pop("rain", None)
@@ -338,19 +444,32 @@ def verify_sensors_only(browser):
         route.fulfill(json=frames)
 
     page.route("**/api/map?*", legacy)
-    page.goto(os.getenv("MAP_URL", "http://127.0.0.1:3000"), wait_until="domcontentloaded")
+    page.goto(LINK, wait_until="domcontentloaded")
     page.get_by_text("Brak pomiaru", exact=True).wait_for()
     page.get_by_role("button", name="Opady", exact=True).click()
     expect(page.get_by_role("button", name="Cząsteczki wiatru")).to_have_attribute("aria-pressed", "true")
     page.get_by_role("button", name="Świat", exact=True).click()
     page.wait_for_function('Number(document.querySelector(".map-view").dataset.zoom)<2')
     page.wait_for_timeout(300)
-    assert not fields and not errors, (fields, errors)
-    print("Sensors only OK, no global model requests")
+    assert not errors, errors
+    print("Legacy rain gauges OK")
+    page.close()
+
+
+def verify_aws_session(browser):
+    page = browser.new_page()
+    errors = []
+    dashboard(page, errors, aws=True)
+    page.goto("https://weather.test/", wait_until="domcontentloaded")
+    expect(page.get_by_role("button", name="Wyloguj")).to_be_visible()
+    expect(page.locator("aside select")).to_have_value("@PL")
+    assert not errors, errors
+    print("AWS signed-in session and map authorization header OK")
     page.close()
 
 
 if __name__ == "__main__":
+    prepare_fleet()
     with sync_playwright() as runner:
         chromium = runner.chromium.launch(
             executable_path=sys.argv[2] if len(sys.argv) > 2 else None,
@@ -358,6 +477,8 @@ if __name__ == "__main__":
         )
         for size in [(1440, 900), (390, 844)]:
             verify(chromium, *size, Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp"))
-        verify_sensors_only(chromium)
+        verify_legacy_gauges(chromium)
         verify_refresh(chromium)
+        verify_history_revisit(chromium)
+        verify_aws_session(chromium)
         chromium.close()

@@ -5,7 +5,7 @@ import type { StyleSpecification } from "maplibre-gl";
 const theme = getComputedStyle(document.documentElement);
 const color = (token: string) =>
   theme.getPropertyValue("--map-" + token).trim();
-export const mockBasemap: StyleSpecification = {
+export const emulatorBasemap: StyleSpecification = {
   version: 8,
   sources: {},
   layers: [

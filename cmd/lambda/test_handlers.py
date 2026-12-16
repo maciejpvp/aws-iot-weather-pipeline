@@ -37,8 +37,15 @@ class Handlers(unittest.TestCase):
         self.assertEqual(row["sk"]["S"], "1700000000123#pl-001#x")
         self.assertEqual(row["expires"]["N"], "1700001800")
         self.assertEqual(json.loads(row["body"]["S"]), SAMPLE)
+        for field in ("latitude", "longitude", "temperature", "humidity", "pressure", "wind_speed", "wind_direction"):
+            missing = SAMPLE.copy()
+            del missing[field]
+            for event in (missing, dict(SAMPLE, **{field: None})):
+                with self.subTest(field=field, missing=field not in event), self.assertRaises(ValueError):
+                    ingest.observation(event, AT)
         for changes in (
-            dict(temperature=None),
+            dict(temperature=-100.1),
+            dict(temperature=80.1),
             dict(wind_direction=360),
             dict(pressure=0),
             dict(street="a/b"),
@@ -76,6 +83,28 @@ class Handlers(unittest.TestCase):
                 aggregate.publish(AT, [])
             db.put_item.assert_not_called()
 
+    def test_empty_and_paged_snapshots(self):
+        empty, = aggregate.pages(AT, [])
+        self.assertEqual(json.loads(empty["body"]["S"])["points"], [])
+        readings = [dict(SAMPLE, station_id=f"pl-{i:03d}") for i in reversed(range(51))]
+        street = "MAP#@PL/warsaw/Śródmieście/Hoża"
+        first, last = (json.loads(row["body"]["S"]) for row in aggregate.pages(AT, readings)
+                       if row["pk"]["S"] == street)
+        self.assertEqual((len(first["points"]), first["next"]), (50, 1))
+        self.assertEqual([p["name"] for p in last["points"]], ["pl-050"])
+        self.assertNotIn("next", last)
+
+    def test_selected_version_and_missing_page(self):
+        parent = "warsaw/Śródmieście/Nowy Świat"
+        query = {"parent": parent, "page": "1", "version": str(AT)}
+        with patch.object(api, "now_ms", return_value=AT), patch.object(api, "read") as read:
+            read.return_value = None
+            self.assertEqual(api.map_query(query)["statusCode"], 404)
+            read.assert_called_once_with(storage.page_key(parent, AT, 1))
+            page = {"at": storage.utc(AT), "points": []}
+            read.return_value = {"body": {"S": json.dumps(page)}}
+            self.assertEqual(json.loads(api.map_query(query)["body"]), page)
+
     def test_routes(self):
         self.assertEqual(api.handler({"routeKey": "GET /api/map"}, None)["statusCode"], 401)
         self.assertEqual(api.handler({"routeKey": "POST /api/map"}, None)["statusCode"], 404)
@@ -83,6 +112,11 @@ class Handlers(unittest.TestCase):
             self.assertEqual(api.handler({"routeKey": route}, None)["statusCode"], 404)
         for query in (
             {"parent": "@de"},
+            {"parent": "@POL"},
+            {"parent": "@PL/"},
+            {"parent": "a/@PL"},
+            {"parent": "a#b"},
+            {"parent": "a/b/c/d"},
             {"parent": "@PL/a/b/c/d"},
             {"parent": "a//b"},
             {"page": "-1"},

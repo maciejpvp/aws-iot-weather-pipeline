@@ -127,18 +127,22 @@ export function useWeather(
   const [errors, setErrors] = useState(new Set<string>());
   const [loading, setLoading] = useState(new Set<string>());
   const active = useRef(new Map<string, AbortController>());
+  const latestRoot = cache.get(keyOf("", pages[""] ?? 0))?.at(-1);
+  const end = latestRoot ? ms(latestRoot) : 0;
   // Pin references to the observed pages, including the start of the window.
   // Polling continues independently so returning to live needs no extra request.
-  const [history, setHistory] = useState<{ at: number; pages: Cache } | null>(
-    null,
-  );
+  const [history, setHistory] = useState<{
+    at: number;
+    end: number;
+    pages: Cache;
+  } | null>(null);
   const seek = useCallback(
     (at: number | null) => {
       setHistory((prev) =>
-        at == null ? null : { at, pages: prev?.pages ?? cache },
+        at == null ? null : { ...(prev ?? { end, pages: cache }), at },
       );
     },
-    [cache],
+    [cache, end],
   );
   const source = history?.pages ?? cache;
   const view = useMemo(
@@ -146,7 +150,6 @@ export function useWeather(
       resolve(source, pages, camera, history?.at ?? null, minutes, selection),
     [source, pages, camera, history?.at, minutes, selection],
   );
-  const latestRoot = cache.get(keyOf("", pages[""] ?? 0))?.at(-1);
   // Scrubbing changes the cursor, not the underlying chart geometry.
   const times = useMemo(
     () => view.root.map(ms).filter((t) => t >= view.first),
@@ -171,6 +174,26 @@ export function useWeather(
       for (const controller of requests.values()) controller.abort();
     };
   }, []);
+  // A revisited branch may lag behind the pinned overview. Fill its missing
+  // tail without dropping older samples or advancing the replay window.
+  useEffect(() => {
+    const wanted = keys.split("\n");
+    setHistory((prev) => {
+      if (!prev) return prev;
+      let pinned = prev.pages;
+      for (const id of wanted) {
+        const frames = cache.get(id);
+        if (!frames?.length) continue;
+        const saved = pinned.get(id) ?? empty;
+        const last = saved.length ? ms(saved[saved.length - 1]) : 0;
+        if (last >= prev.end) continue;
+        const missing = frames.filter((p) => ms(p) > last && ms(p) <= prev.end);
+        if (missing.length)
+          pinned = store(pinned, id, saved.concat(missing), wanted);
+      }
+      return pinned === prev.pages ? prev : { ...prev, pages: pinned };
+    });
+  }, [cache, keys]);
   useEffect(() => {
     const wanted = keys.split("\n");
     for (const [id, controller] of active.current) {
@@ -180,17 +203,6 @@ export function useWeather(
       }
     }
     setLoading(new Set(active.current.keys()));
-    // A branch may still be in the live cache after leaving the pinned set.
-    setHistory((prev) => {
-      if (!prev) return prev;
-      let pinned = prev.pages;
-      for (const id of wanted) {
-        const frames = latest.current.get(id);
-        if (!pinned.has(id) && frames)
-          pinned = store(pinned, id, frames, wanted);
-      }
-      return pinned === prev.pages ? prev : { ...prev, pages: pinned };
-    });
     async function load(id: string) {
       if (
         (checked.current.get(id) === revision && latest.current.has(id)) ||
@@ -238,10 +250,6 @@ export function useWeather(
         // Publish new branches progressively. Existing branches are refreshed
         // together so a station doesn't briefly revert to a country.
         if (!previous.length) setCache(latest.current);
-        setHistory((prev) => {
-          if (!prev || prev.pages.has(id)) return prev;
-          return { ...prev, pages: store(prev.pages, id, frames, wanted) };
-        });
       } catch {
         if (!controller.signal.aborted)
           setErrors((prev) => new Set(prev).add(id));
@@ -271,7 +279,7 @@ export function useWeather(
     frames,
     live: !history,
     seek,
-    end: latestRoot ? ms(latestRoot) : 0,
+    end,
     points,
     failed,
     isLoading,

@@ -32,7 +32,7 @@ func run() error {
 	wind := flag.Float64("wind-direction", 145, "downwind bearing in degrees")
 	urban := flag.Bool("urban", false, "cluster sensors by city (default in Europe)")
 	poland := flag.Bool("poland", false, "restrict the fleet to Poland (add -urban for cities)")
-	temperature := flag.Float64("temperature", 21.5, "degrees Celsius for a manual reading")
+	temperature := flag.Float64("temperature", 21.5, "degrees Celsius for a manual reading (-100 to 80)")
 	endpoint := flag.String("endpoint", "", "MQTT host:port (omit for JSON only)")
 	cert := flag.String("cert", "", "client certificate PEM")
 	key := flag.String("key", "", "client private key PEM")
@@ -71,6 +71,7 @@ func run() error {
 		period = 0
 	}
 	var sites []simulate.Site
+	var manual weather.Reading
 	clientID := station.ID
 	if *fleet {
 		var err error
@@ -85,12 +86,15 @@ func run() error {
 			return err
 		}
 		clientID = "weather-fleet"
-	} else {
+	} else if *model {
 		if err := station.Validate(); err != nil {
 			return err
 		}
-		if *model {
-			sites = []simulate.Site{{Station: station}}
+		sites = []simulate.Site{{Station: station}}
+	} else {
+		manual = simulate.Manual(station, *temperature, *wind, *rain)
+		if err := manual.ValidateAt(time.Now()); err != nil {
+			return err
 		}
 	}
 	publish := printJSON
@@ -114,7 +118,7 @@ func run() error {
 	if sites != nil {
 		return simulate.Run(sites, period, publish)
 	}
-	return publish([]weather.Reading{simulate.Manual(station, *temperature, *wind, *rain)})
+	return publish([]weather.Reading{manual})
 }
 
 func printJSON(readings []weather.Reading) error {

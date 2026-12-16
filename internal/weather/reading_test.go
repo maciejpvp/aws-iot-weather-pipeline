@@ -1,29 +1,38 @@
 package weather
 
 import (
-	"encoding/json"
+	"math"
 	"testing"
 	"time"
 )
 
-func TestProjection(t *testing.T) {
+func TestValidateAt(t *testing.T) {
 	now := time.Now().UTC()
-	fields := map[string]any{"city": "warsaw", "station_id": "one", "district": "Wola", "street": "Prosta", "event_id": "x", "timestamp": now, "pressure": 1000, "temperature": 0, "humidity": 0, "wind_direction": 0, "wind_speed": 0, "latitude": 52, "longitude": 21}
-	data, _ := json.Marshal(fields)
-	r, err := Decode(data)
-	if err != nil {
-		t.Fatal(err)
+	r := Reading{
+		Station: Station{City: "warsaw", ID: "one", District: "Wola", Street: "Prosta", Latitude: 52, Longitude: 21},
+		EventID: "x", Timestamp: now, Pressure: 1000,
 	}
-	if err := r.ValidateAt(now); err != nil {
-		t.Fatal(err)
-	}
-	for key, value := range map[string]any{"street": "a/b", "temperature": nil, "wind_direction": 360, "timestamp": now.Add(-time.Hour), "latitude": 91, "humidity": 101, "rain_mm_h": -1} {
-		saved := fields[key]
-		fields[key] = value
-		data, _ := json.Marshal(fields)
-		if r, err := Decode(data); err == nil && r.ValidateAt(now) == nil {
-			t.Error(key)
+	for _, temp := range []float64{-100, 0, 80} {
+		sample := r
+		sample.Temperature = temp
+		if err := sample.ValidateAt(now); err != nil {
+			t.Errorf("rejected %g °C: %v", temp, err)
 		}
-		fields[key] = saved
+	}
+	rain := -1.0
+	for name, change := range map[string]func(*Reading){
+		"street":      func(s *Reading) { s.Street = "a/b" },
+		"wind":        func(s *Reading) { s.WindDirection = 360 },
+		"timestamp":   func(s *Reading) { s.Timestamp = now.Add(-time.Hour) },
+		"latitude":    func(s *Reading) { s.Latitude = 91 },
+		"humidity":    func(s *Reading) { s.Humidity = 101 },
+		"rain":        func(s *Reading) { s.Rain = &rain },
+		"temperature": func(s *Reading) { s.Temperature = math.NaN() },
+	} {
+		sample := r
+		change(&sample)
+		if sample.ValidateAt(now) == nil {
+			t.Errorf("accepted invalid %s", name)
+		}
 	}
 }

@@ -26,12 +26,12 @@ import { cityZoom, type useCamera } from "./camera";
 import { field, gradient, period, type Trail } from "./field";
 import { ranges, units, type Layer, type Point } from "./weather";
 import type { Tile } from "./tiles";
-import { basemap, mockBasemap } from "./basemap";
+import { basemap, emulatorBasemap } from "./basemap";
 import { timing, useReducedMotion } from "./motion";
 import "maplibre-gl/dist/maplibre-gl.css";
 
 type Props = {
-  simulation: boolean;
+  emulator: boolean;
   controls: ReturnType<typeof useCamera>;
   points: Point[];
   selected?: Point;
@@ -40,7 +40,6 @@ type Props = {
   setLayer: (layer: Layer) => void;
   tiles: Tile[];
   isLoading: boolean;
-  waitingForModel: boolean;
 };
 
 const layers = [
@@ -83,18 +82,10 @@ function Overlay(
   }, []);
   const reduced = useReducedMotion();
   const { points, tiles, wind, sites, colors, layer } = props;
-  // Keep the last complete field until the model matches the new sensor frame.
-  const previous = useRef<Surface>([]);
   const grids = useMemo(
-    () =>
-      props.waitingForModel
-        ? previous.current
-        : tiles.map((t) => field(t, points, layer, wind)),
-    [tiles, points, layer, wind, props.waitingForModel],
+    () => tiles.map((t) => field(t, points, layer, wind)),
+    [tiles, points, layer, wind],
   );
-  useEffect(() => {
-    previous.current = grids;
-  }, [grids]);
   const flow = useMemo(
     () =>
       new TripsLayer<Trail>({
@@ -123,13 +114,7 @@ function Overlay(
   });
   useEffect(() => {
     const state = blend.current;
-    const alpha = colors
-      ? props.waitingForModel
-        ? state.alpha
-        : layer === "rain"
-          ? 0.74
-          : 0.51
-      : 0;
+    const alpha = colors ? (layer === "rain" ? 0.74 : 0.51) : 0;
     if (grids !== state.grids || alpha !== state.alpha) {
       state.since = performance.now();
       state.back = state.front;
@@ -170,17 +155,7 @@ function Overlay(
     }
     draw(performance.now());
     return () => cancelAnimationFrame(frame);
-  }, [
-    overlay,
-    flow,
-    grids,
-    sites,
-    colors,
-    layer,
-    wind,
-    reduced,
-    props.waitingForModel,
-  ]);
+  }, [overlay, flow, grids, sites, colors, layer, wind, reduced]);
   return null;
 }
 
@@ -218,8 +193,8 @@ function Legend({ layer }: { layer: Layer }) {
 export function WeatherMap(props: Props) {
   const { controls, isLoading, layer } = props;
   const style = useMemo(
-    () => (props.simulation ? mockBasemap : basemap(language)),
-    [props.simulation, language],
+    () => (props.emulator ? emulatorBasemap : basemap(language)),
+    [props.emulator, language],
   );
   const { map, camera, move, sync } = controls;
   const reduced = useReducedMotion();
@@ -324,13 +299,13 @@ export function WeatherMap(props: Props) {
         >
           <ScaleControl position="bottom-right" unit="metric" />
           <Areas
-            mock={props.simulation}
+            emulator={props.emulator}
             selected={selected}
             hovered={hovered}
           />
           {local && (
             <Areas
-              mock={props.simulation}
+              emulator={props.emulator}
               localZoom={camera.zoom}
               selected={selected}
               hovered={hovered}

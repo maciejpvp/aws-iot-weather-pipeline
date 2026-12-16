@@ -23,14 +23,8 @@
   --map-land: #f4f4f4;
   --map-boundary: #a8a8a8;
   --map-label: #555555;
-  --success: #333333;
-  --success-subtle: #eeeeee;
-  --warning: #333333;
   --warning-subtle: #efefef;
   --destructive: #333333;
-  --destructive-subtle: #eeeeee;
-  --information: #444444;
-  --information-subtle: #eeeeee;
   --feedback: 120ms;
   --select: 180ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
@@ -66,10 +60,8 @@
   --chart-primary: #efefef;
   --chart-fill: #353535;
 
-  --warning: #eee;
   --warning-subtle: #222;
   --destructive: #eee;
-  --destructive-subtle: #222;
 }
 .map-view canvas {
   filter: grayscale(1);
@@ -940,7 +932,6 @@ footer p {
   .brand img {
     width: 28px;
   }
-  .global .latest svg,
   .layers button svg {
     display: none;
   }

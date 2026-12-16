@@ -6,7 +6,7 @@ import { citySize } from "./citySize";
 import { landColor } from "./basemap";
 
 type Props = {
-  mock: boolean;
+  emulator: boolean;
   selected?: string;
   hovered?: string;
   localZoom?: number;
@@ -14,7 +14,7 @@ type Props = {
 
 // An invisible fill lets MapLibre test the actual polygon, including holes.
 // Filters change independently of the source and never receive sensor data.
-export function Areas({ mock, localZoom, selected, hovered }: Props) {
+export function Areas({ emulator, localZoom, selected, hovered }: Props) {
   const local = localZoom !== undefined;
   const name = local ? "cities" : "countries";
   const hoverOpacity = local ? (citySize(hovered, localZoom)?.opacity ?? 0) : 1;
@@ -25,10 +25,14 @@ export function Areas({ mock, localZoom, selected, hovered }: Props) {
       data={local ? cities : countries}
       tolerance={0.25}
     >
-      {mock && !local && (
-        <Layer id="mock-land" type="fill" paint={{ "fill-color": landColor }} />
+      {emulator && !local && (
+        <Layer
+          id="emulator-land"
+          type="fill"
+          paint={{ "fill-color": landColor }}
+        />
       )}
-      {mock && (
+      {emulator && (
         <Layer
           id={name + "-base"}
           type="line"

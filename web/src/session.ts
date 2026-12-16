@@ -1,17 +1,9 @@
 import { UserManager } from "oidc-client-ts";
 
 export async function connect() {
-  const config = await (await fetch("/api/config")).json();
-  if (config.simulation)
-    return {
-      simulation: true,
-      // The local mock follows the Lambda map contract by default.
-      globalModel:
-        config.globalModel === true &&
-        new URLSearchParams(location.search).get("model") === "global",
-      headers: async () => ({}) as HeadersInit,
-    };
-  const { authority, clientId, domain } = config;
+  const { authority, clientId, domain } = await (
+    await fetch("/api/config")
+  ).json();
   // The emulator issues Cognito JWTs but has no hosted sign-in page.
   if (
     location.hostname === "127.0.0.1" &&
@@ -25,8 +17,7 @@ export async function connect() {
     const jwt = sessionStorage.getItem("viewer");
     if (!jwt) throw new Error("Otwórz prywatny link z local-deploy.sh.");
     return {
-      simulation: true,
-      globalModel: false,
+      emulator: true,
       headers: async () =>
         ({ "X-Weather-Token": "Bearer " + jwt }) as HeadersInit,
     };
@@ -60,8 +51,7 @@ export async function connect() {
   }
   await headers();
   return {
-    simulation: false,
-    globalModel: false,
+    emulator: false,
     headers,
     logout: async () => {
       await manager.removeUser();
